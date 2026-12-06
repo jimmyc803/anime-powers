@@ -25,7 +25,7 @@ from powers.rasengan import RasenganFX
 from utils import fx
 from utils.clone import CloneCompositor
 from utils.gestures import HoldTrigger, ThrustDetector, distance, read_palm, read_shadow_clone_sign
-from utils.glow import blit_additive, ease_in_out_sine, ease_out_cubic
+from utils.glow import blit_additive, ease_out_cubic
 from utils.smoke import SmokePoof
 from utils.smoothing import OneEuroFilter
 from utils.tracker import Hand
@@ -47,6 +47,7 @@ TIMING = {
     "dismiss": 0.9,
 }
 BALL_PER_HAND = 0.85       # big Rasengan radius as a fraction of hand size (solo is 0.62)
+WHITEOUT_TINT = (255, 246, 234)  # BGR: white with a hint of blue
 
 
 def _smoothstep(a: float, b: float, x: float) -> float:
@@ -353,7 +354,7 @@ class ShadowCloneRasengan(Power):
 
         # Draw the giant ball on a small canvas, then scale it up: it's a blur
         # anyway, and a full-size ball would be a 3000-pixel sprite.
-        canvas_scale = min(0.35, 170.0 / unit_at(u))
+        canvas_scale = min(0.35, 200.0 / unit_at(u))
         cw, ch = max(8, int(w * canvas_scale)), max(8, int(h * canvas_scale))
         canvas = np.zeros((ch, cw, 3), np.uint8)
         # A few ghost copies along the path read as motion blur.
@@ -361,28 +362,25 @@ class ShadowCloneRasengan(Power):
             uu = max(0.0, u - lag)
             c = start + (target - start) * ease_out_cubic(uu)
             unit = unit_at(uu)
-            inten = (0.35, 0.55, 1.0)[k]
+            inten = (0.22, 0.38, 0.85)[k]
             self.ball.draw(canvas, c * canvas_scale, unit * canvas_scale, t, scale=1.0,
                            intensity=inten, shadow=0.0)
         canvas = cv2.resize(canvas, (w, h), interpolation=cv2.INTER_LINEAR)
         cv2.add(frame, canvas, dst=frame)
-        fx.focus_lines(frame, target, 0.75, self.rng, count=110, inner=(0.25, 0.55))
-        if u > 0.7:  # the light starts to swallow the screen just before impact
-            fx.whiteout(frame, (u - 0.7) / 0.3 * 0.85)
+        # The launch shockwave rolls out from your palm as you fire.
+        if st < 0.32:
+            k = st / 0.32
+            fx.shockwave(frame, start, [(unit0 * (1.2 + 7.0 * ease_out_cubic(k)), 1.0 - k, 18 * (1 - 0.5 * k))])
+        fx.focus_lines(frame, target, 0.75, self.rng, count=85, inner=(0.25, 0.55))
+        if u > 0.75:  # the light starts to swallow the screen just before impact
+            fx.whiteout(frame, (u - 0.75) / 0.25 * 0.8, tint=WHITEOUT_TINT)
 
     def _draw_impact(self, frame: np.ndarray, t: float, st: float) -> None:
-        w, h = self.frame_size
-        diag = math.hypot(w, h)
-        # White-out: full white for a moment, then fades back.
-        white = 1.0 if st < 0.07 else max(0.0, 1.0 - ease_in_out_sine((st - 0.07) / 0.7))
-        fx.whiteout(frame, white)
+        # White-out: solid for two frames, then a fast fade back to the room,
+        # with wind streaks racing across as it clears.
+        white = 1.0 if st < 0.06 else max(0.0, 1.0 - ease_out_cubic((st - 0.06) / 0.5))
+        fx.whiteout(frame, white, tint=WHITEOUT_TINT)
         fx.impact_streaks(frame, t, max(0.0, 1.0 - st / 1.1), rng_seed=3)
-        rings = []
-        for k, delay in enumerate((0.0, 0.12)):
-            u = (st - delay) / 0.65
-            if 0 < u < 1:
-                rings.append((diag * (0.08 + 0.75 * ease_out_cubic(u)), (1 - u) * (1.0 - 0.3 * k), 22 * (1 - 0.5 * u)))
-        fx.shockwave(frame, self.impact_center, rings)
 
     # -- debug / HUD ----------------------------------------------------------
     def prompt(self) -> str | None:
