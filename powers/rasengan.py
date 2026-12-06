@@ -1,0 +1,411 @@
+"""Rasengan: a spinning ball of blue-white energy held in your palm.
+
+Trigger: open palm facing the camera, held ~0.5 s. Close your hand to let it fade.
+Works with both hands at once (one ball per hand).
+
+How it's drawn (all procedural, see utils/glow.py for the blending idea):
+  1. Body sprite:  a pre-rendered radial gradient (soft aura, translucent sphere,
+                   bright rim, white-hot core). Cached per size, so per-frame
+                   cost is a single additive copy.
+  2. Swirl streaks: spiral curves spinning inside the sphere.
+  3. Orbit rings:  partial ellipses whose tilt and squash change over time,
+                   which reads as rings spinning in 3D.
+  4. Particles:    sparks that spiral in while charging, fly off while active,
+                   and scatter when it fades.
+  Layers 2-4 are drawn on a black layer, bloomed (blur + add) and added on.
+
+Lifecycle, one `level` value per hand going 0 -> 1 -> 0:
+  IDLE -> CHARGING (palm held; ball pops in, sparks rush inward)
+       -> ACTIVE   (full effect; a flash + shockwave marks the moment it's done)
+       -> FADING   (palm closed or hand lost; ball shrinks and dims, sparks scatter)
+       -> IDLE
+  Re-opening your palm mid-fade charges back up from the current level.
+"""
+
+from __future__ import annotations
+
+import math
+from functools import lru_cache
+
+import cv2
+import numpy as np
+
+from powers.base import Power
+from utils.gestures import HoldTrigger, PalmReading, read_palm
+from utils.glow import blit_additive, bloom, ease_out_back, ease_out_cubic, scale_color
+from utils.smoothing import OneEuroFilter
+from utils.tracker import Hand
+
+# ---- tuning knobs ---------------------------------------------------------
+HOLD_S = 0.5            # how long the palm must be held open to trigger
+CHARGE_S = 0.7          # charge-up animation length
+FADE_S = 0.45           # fade-out length
+RADIUS_PER_HAND = 0.62  # ball radius as a fraction of hand size (wrist -> middle knuckle)
+SPIN = 11.0             # swirl speed, radians per second
+
+# Colors as BGR (OpenCV order).
+STREAK = (255, 245, 215)  # near-white with a cyan tint
+RING = (255, 230, 170)
+SPARK = (255, 235, 190)
+
+IDLE, CHARGING, ACTIVE, FADING = "idle", "charging", "active", "fading"
+
+
+_REF_RADIUS = 200
+
+
+@lru_cache(maxsize=96)
+def _body_sprite(radius: int) -> np.ndarray:
+    """The ball body at one radius (pixels).
+
+    Computing the gradient with numpy costs ~9 ms at large sizes, and during
+    charge-up the size changes every frame. So it is computed once at a large
+    reference size, and every other size is a cheap resize of that.
+    """
+    ref = _reference_sprite()
+    size = max(8, int(ref.shape[0] * radius / _REF_RADIUS) // 2 * 2)
+    interp = cv2.INTER_AREA if radius < _REF_RADIUS else cv2.INTER_LINEAR
+    return cv2.resize(ref, (size, size), interpolation=interp)
+
+
+@lru_cache(maxsize=1)
+def _reference_sprite() -> np.ndarray:
+    """Radial-gradient image of the ball body, at _REF_RADIUS."""
+    R = float(_REF_RADIUS)
+    S = int(R * 2.3) + 2
+    yy, xx = np.mgrid[-S:S, -S:S].astype(np.float32)
+    d = np.sqrt(xx * xx + yy * yy) / R  # distance from center, in ball radii
+
+    aura = np.exp(-((d / 1.5) ** 2) * 1.6) * 0.75
+    aura = np.clip(aura - aura[0, S], 0, None)              # reach zero at the sprite edge: no visible box
+    inside = np.clip((1.0 - d) / 0.06 + 0.5, 0, 1)           # soft-edged disc
+    body = inside * (0.26 + 0.5 * d**4)                      # see-through middle, brighter toward the edge
+    rim = np.exp(-(((d - 1.0) / 0.07) ** 2)) * 0.55          # thin bright outline
+    core = np.exp(-((d / 0.33) ** 2) * 2.0)                  # white-hot center
+
+    b = aura * 1.00 + body * 1.00 + rim * 1.00 + core * 1.00
+    g = aura * 0.45 + body * 0.72 + rim * 0.90 + core * 1.00
+    r = aura * 0.12 + body * 0.30 + rim * 0.75 + core * 0.95
+    return np.clip(np.stack([b, g, r], axis=-1) * 255, 0, 255).astype(np.uint8)
+
+
+class _Particles:
+    """Sparks stored in polar coordinates around the ball, in units of the ball radius.
+
+    Storing them relative to the ball means they follow the hand and scale with
+    it for free. `spin` acts like angular momentum: as a spark falls inward its
+    angular speed grows (spin / r^1.5), which gives the whirlpool look.
+    """
+
+    FIELDS = ("r", "theta", "spin", "vr", "life", "max_life", "size", "bright")
+
+    def __init__(self) -> None:
+        self.data = np.zeros((0, len(self.FIELDS)), dtype=np.float32)
+
+    def __len__(self) -> int:
+        return len(self.data)
+
+    def spawn(self, rng: np.random.Generator, n: int, r, spin, vr, life, size, bright) -> None:
+        """Each argument is a (low, high) range to draw uniformly from."""
+        if n <= 0:
+            return
+
+        def u(rng_range):
+            lo, hi = rng_range
+            return rng.uniform(lo, hi, n)
+
+        life_v = u(life)
+        new = np.stack(
+            [u(r), rng.uniform(0, 2 * math.pi, n), u(spin), u(vr), life_v, life_v, u(size), u(bright)],
+            axis=1,
+        ).astype(np.float32)
+        self.data = np.concatenate([self.data, new])[-500:]  # hard cap
+
+    def push_outward(self, rng: np.random.Generator, low: float, high: float) -> None:
+        if len(self.data):
+            self.data[:, 3] += rng.uniform(low, high, len(self.data))
+
+    def step(self, dt: float) -> None:
+        if not len(self.data):
+            return
+        d = self.data
+        d[:, 0] += d[:, 3] * dt
+        d[:, 1] += d[:, 2] / np.maximum(d[:, 0], 0.25) ** 1.5 * dt
+        d[:, 4] -= dt
+        keep = (d[:, 4] > 0) & (d[:, 0] > 0.15) & (d[:, 0] < 6)
+        self.data = d[keep]
+
+    @property
+    def max_r(self) -> float:
+        return float(self.data[:, 0].max()) if len(self.data) else 0.0
+
+    def draw(self, layer: np.ndarray, c: tuple[float, float], unit: float) -> None:
+        """Draw each spark as a short streak from where it was a moment ago."""
+        if not len(self.data):
+            return
+        r, th, spin, vr, life, max_life, size, bright = self.data.T
+        omega = spin / np.maximum(r, 0.25) ** 1.5
+        r_tail = np.maximum(r - vr * 0.04, 0.05)
+        th_tail = th - omega * 0.04
+        hx = c[0] + np.cos(th) * r * unit
+        hy = c[1] + np.sin(th) * r * unit
+        tx = c[0] + np.cos(th_tail) * r_tail * unit
+        ty = c[1] + np.sin(th_tail) * r_tail * unit
+        fade = np.clip(life / max_life, 0, 1) * bright
+        # Fixed-point coords (shift=4 -> 1/16 px) keep slow sparks from jittering.
+        k = 16
+        for i in range(len(r)):
+            color = scale_color(SPARK, float(fade[i]))
+            cv2.line(
+                layer,
+                (int(tx[i] * k), int(ty[i] * k)),
+                (int(hx[i] * k), int(hy[i] * k)),
+                color,
+                max(1, int(size[i])),
+                cv2.LINE_AA,
+                4,
+            )
+
+
+class _Orb:
+    """The Rasengan for one hand: trigger, smoothing, animation and drawing."""
+
+    def __init__(self, rng: np.random.Generator) -> None:
+        self.rng = rng
+        self.trigger = HoldTrigger(hold_s=HOLD_S, release_s=0.15, grace_s=0.1)
+        # Position: smooth when still, responsive on fast moves (beta is per px/s).
+        self.pos_filter = OneEuroFilter(min_cutoff=1.5, beta=0.02)
+        self.size_filter = OneEuroFilter(min_cutoff=0.8, beta=0.004)
+        self.center: np.ndarray | None = None
+        self.size = 0.0
+        self.reading: PalmReading | None = None
+        self.last_seen = -1e9
+        self.level = 0.0
+        self.state = IDLE
+        self.flash = 0.0
+        self.particles = _Particles()
+
+        k = 14  # swirl streaks, each with its own fixed random shape
+        self.streaks = {
+            "phase": rng.uniform(0, 2 * math.pi, k),
+            "speed": rng.uniform(0.75, 1.3, k),
+            "r_in": rng.uniform(0.12, 0.35, k),
+            "r_out": rng.uniform(0.72, 0.97, k),
+            "twist": rng.uniform(1.3, 2.6, k),
+            "bright": rng.uniform(0.45, 1.0, k),
+            "thick": rng.choice([1, 2, 2, 3], k),
+        }
+        self.rings = [
+            {"tilt": rng.uniform(0, 180), "tilt_speed": rng.uniform(25, 60) * rng.choice([-1, 1]),
+             "squash_phase": rng.uniform(0, 2 * math.pi), "squash_speed": rng.uniform(1.5, 3.0),
+             "arc_speed": rng.uniform(500, 800), "extent": rng.uniform(150, 240)}
+            for _ in range(4)
+        ]
+
+    # -- logic --------------------------------------------------------------
+    def observe(self, reading: PalmReading | None, t: float) -> None:
+        self.reading = reading
+        self.trigger.update(reading is not None and reading.is_open, t)
+        if reading is None:
+            return
+        if t - self.last_seen > 0.4:  # hand came back after a gap: don't glide from the old spot
+            self.pos_filter.reset()
+            self.size_filter.reset()
+        self.center = self.pos_filter(reading.center, t)
+        self.size = self.size_filter(reading.size, t)
+        self.last_seen = t
+
+    def step(self, t: float, dt: float) -> None:
+        rng = self.rng
+        active = self.trigger.active
+        if active:
+            self.level = min(1.0, self.level + dt / CHARGE_S)
+            new_state = ACTIVE if self.level >= 1.0 else CHARGING
+        else:
+            self.level = max(0.0, self.level - dt / FADE_S)
+            new_state = FADING if self.level > 0 else IDLE
+
+        old = self.state
+        if new_state != old:
+            if new_state == CHARGING and old == IDLE:
+                # Opening burst: a ring of sparks far out, rushing in.
+                self.particles.spawn(rng, 70, r=(2.0, 3.3), spin=(1.5, 3.0), vr=(-4.2, -3.0),
+                                     life=(0.9, 1.2), size=(1, 2.6), bright=(0.6, 1.0))
+            elif new_state == ACTIVE:
+                self.flash = 1.0
+                self.particles.spawn(rng, 30, r=(0.9, 1.1), spin=(2, 5), vr=(2.0, 4.0),
+                                     life=(0.3, 0.5), size=(1, 2.6), bright=(0.8, 1.0))
+            elif new_state == FADING:
+                self.particles.push_outward(rng, 1.5, 3.5)
+                self.particles.spawn(rng, 35, r=(0.5, 1.0), spin=(2, 4), vr=(1.5, 3.5),
+                                     life=(0.3, 0.6), size=(1, 2.6), bright=(0.6, 1.0))
+            self.state = new_state
+
+        def rate(per_s: float) -> int:
+            return int(rng.poisson(per_s * dt))
+
+        if not active and self.trigger.progress > 0 and self.reading is not None:
+            # Faint hint while you're still holding the gesture: something is gathering.
+            self.particles.spawn(rng, rate(30), r=(1.5, 2.3), spin=(1.0, 2.0), vr=(-2.0, -1.2),
+                                 life=(0.6, 0.9), size=(1, 1.8), bright=(0.4, 0.65))
+        elif self.state == CHARGING:
+            self.particles.spawn(rng, rate(110), r=(1.8, 3.0), spin=(1.5, 3.0), vr=(-4.5, -3.0),
+                                 life=(0.6, 0.9), size=(1, 2.6), bright=(0.6, 1.0))
+        elif self.state == ACTIVE:
+            self.particles.spawn(rng, rate(40), r=(0.92, 1.08), spin=(4, 7), vr=(0.3, 1.3),
+                                 life=(0.25, 0.55), size=(1, 2.2), bright=(0.6, 1.0))
+
+        self.flash = max(0.0, self.flash - dt / 0.3)
+        self.particles.step(dt)
+
+    @property
+    def finished(self) -> bool:
+        return self.state == IDLE and not len(self.particles) and self.trigger.progress == 0
+
+    # -- drawing ------------------------------------------------------------
+    def _shape(self, t: float) -> tuple[float, float]:
+        """(scale, intensity) of the ball for the current state."""
+        if self.state == CHARGING:
+            return ease_out_back(self.level), ease_out_cubic(min(1.0, self.level * 1.4))
+        if self.state == ACTIVE:
+            return 1.0 + 0.03 * math.sin(t * 14), 1.0
+        if self.state == FADING:
+            return 0.55 + 0.45 * self.level, self.level**1.3
+        return 0.0, 0.0
+
+    def draw(self, frame: np.ndarray, t: float) -> None:
+        if self.center is None or self.size <= 1:
+            return
+        if self.level <= 0 and not len(self.particles):
+            return
+
+        unit = self.size * RADIUS_PER_HAND  # ball radius at full size; particles use this unit
+        scale, intensity = self._shape(t)
+        R = unit * scale
+        cx, cy = float(self.center[0]), float(self.center[1])
+
+        # 1. Body
+        if R >= 3 and intensity > 0:
+            flicker = 0.94 + 0.06 * math.sin(t * 41) * math.sin(t * 17)
+            sprite = _body_sprite(max(4, int(round(R / 2)) * 2))
+            blit_additive(frame, sprite, (cx, cy), intensity * flicker + self.flash * 0.7)
+
+        # 2-4. Dynamic layer, sized to whatever reaches farthest out.
+        shock_r = R * (1.0 + 1.8 * (1.0 - self.flash)) if self.flash > 0 else 0.0
+        reach = max(R * 1.4, unit * (self.particles.max_r + 0.2), shock_r + 6)
+        S = int(reach) + 6
+        # Only the part of that box that's on screen: a hand close to the camera
+        # makes a huge box, and blurring off-screen pixels is wasted work.
+        fh, fw = frame.shape[:2]
+        x0, y0 = max(0, int(cx) - S), max(0, int(cy) - S)
+        x1, y1 = min(fw, int(cx) + S), min(fh, int(cy) + S)
+        if x1 <= x0 or y1 <= y0:
+            return
+        layer = np.zeros((y1 - y0, x1 - x0, 3), dtype=np.uint8)
+        c = (cx - x0, cy - y0)  # ball center in layer coordinates
+        if R >= 3 and intensity > 0:
+            self._draw_streaks(layer, c, R, t, intensity)
+            self._draw_rings(layer, c, R, t, intensity)
+        if self.flash > 0:
+            cv2.circle(layer, (int(c[0] * 16), int(c[1] * 16)), int(shock_r * 16),
+                       scale_color((255, 250, 235), self.flash), max(1, int(1 + 4 * self.flash)), cv2.LINE_AA, 4)
+        self.particles.draw(layer, c, unit)
+        layer = bloom(layer, sigma=max(2.0, R * 0.08), strength=1.4)
+        frame[y0:y1, x0:x1] = cv2.add(frame[y0:y1, x0:x1], layer)
+
+    def _draw_streaks(self, layer, c, R, t, intensity) -> None:
+        st = self.streaks
+        s = np.linspace(0.0, 1.0, 20, dtype=np.float32)[None, :]                    # (1, 20)
+        radius = R * (st["r_in"][:, None] + (st["r_out"] - st["r_in"])[:, None] * s)  # (K, 12)
+        angle = st["phase"][:, None] + SPIN * st["speed"][:, None] * t + st["twist"][:, None] * s
+        xs = c[0] + np.cos(angle) * radius
+        ys = c[1] + np.sin(angle) * radius
+        pts = (np.stack([xs, ys], axis=-1) * 16).astype(np.int32)                     # (K, 20, 2)
+        line_scale = max(1.0, R / 70)  # thicker lines on a bigger ball
+        for i in range(len(pts)):
+            color = scale_color(STREAK, st["bright"][i] * intensity)
+            cv2.polylines(layer, [pts[i]], False, color, max(1, round(st["thick"][i] * line_scale)), cv2.LINE_AA, 4)
+
+    def _draw_rings(self, layer, c, R, t, intensity) -> None:
+        center = (int(c[0] * 16), int(c[1] * 16))
+        for ring in self.rings:
+            major = R * 1.06
+            minor = major * (0.15 + 0.85 * abs(math.sin(ring["squash_phase"] + t * ring["squash_speed"])))
+            start = (t * ring["arc_speed"]) % 360
+            cv2.ellipse(layer, center, (int(major * 16), int(minor * 16)),
+                        ring["tilt"] + t * ring["tilt_speed"], start, start + ring["extent"],
+                        scale_color(RING, 0.75 * intensity), max(2, round(R / 45)), cv2.LINE_AA, 4)
+
+    def debug_line(self, label: str) -> str:
+        rd = self.reading
+        if rd is None:
+            return f"{label}: not seen  [{self.state}]"
+        fingers = "".join(ch if rd.fingers[name] else "." for ch, name in
+                          zip("TIMRP", ("thumb", "index", "middle", "ring", "pinky")))
+        return (f"{label}: fingers {fingers}  facing {rd.facing:+.2f}  "
+                f"open {'YES' if rd.is_open else 'no '}  hold {self.trigger.progress:4.0%}  "
+                f"[{self.state}]")
+
+    def draw_debug(self, frame: np.ndarray) -> None:
+        if self.center is None or self.reading is None:
+            return
+        cx, cy = int(self.center[0]), int(self.center[1])
+        cv2.drawMarker(frame, (cx, cy), (0, 255, 255), cv2.MARKER_CROSS, 14, 2)
+        r = int(self.size * RADIUS_PER_HAND)
+        cv2.circle(frame, (cx, cy), r, (0, 200, 255), 1, cv2.LINE_AA)
+        p = self.trigger.progress
+        if 0 < p < 1:  # hold progress as a filling arc
+            cv2.ellipse(frame, (cx, cy), (r + 8, r + 8), -90, 0, 360 * p, (0, 255, 255), 3, cv2.LINE_AA)
+
+
+class Rasengan(Power):
+    name = "Rasengan"
+    hint = "Rasengan: hold an open palm toward the camera ~0.5 s; close it to release"
+
+    def __init__(self, seed: int | None = None) -> None:
+        self.rng = np.random.default_rng(seed)
+        self._orbs: dict[str, _Orb] = {}
+        self._t: float | None = None
+        _reference_sprite()  # build the ball image now, not on the first trigger
+
+    def reset(self) -> None:
+        self._orbs.clear()
+        self._t = None
+
+    def update(self, hands: list[Hand], frame: np.ndarray, t: float | None = None) -> None:
+        t = self.now(t)
+        dt = 1 / 30 if self._t is None else min(0.1, max(1e-3, t - self._t))
+        self._t = t
+
+        seen: set[str] = set()
+        for hand in hands:
+            if hand.handedness in seen:  # rare mislabel: two "Right" hands. Keep the first.
+                continue
+            seen.add(hand.handedness)
+            orb = self._orbs.get(hand.handedness)
+            if orb is None:
+                orb = self._orbs[hand.handedness] = _Orb(self.rng)
+            orb.observe(read_palm(hand), t)
+
+        for label, orb in list(self._orbs.items()):
+            if label not in seen:
+                orb.observe(None, t)
+            orb.step(t, dt)
+            if orb.finished and t - orb.last_seen > 1.0:
+                del self._orbs[label]
+
+    def draw(self, frame: np.ndarray) -> None:
+        if self._t is None:
+            return
+        for orb in self._orbs.values():
+            orb.draw(frame, self._t)
+
+    def debug_lines(self) -> list[str]:
+        lines = [self.hint]
+        for label in sorted(self._orbs):
+            lines.append(self._orbs[label].debug_line(label))
+        return lines
+
+    def draw_debug(self, frame: np.ndarray) -> None:
+        for orb in self._orbs.values():
+            orb.draw_debug(frame)

@@ -1,0 +1,54 @@
+"""The Power base class. Every power is one subclass in its own file."""
+
+from __future__ import annotations
+
+import time
+from abc import ABC, abstractmethod
+
+import numpy as np
+
+from utils.tracker import Hand
+
+
+class Power(ABC):
+    """One effect you can pick from the menu.
+
+    main.py calls, every frame, in this order:
+
+        power.update(hands, frame, t)   # read the hands, advance animation state
+        power.draw(frame)               # paint the effect onto the frame (in place)
+        power.draw_debug(frame)         # only when debug is on (d key)
+
+    `hands` holds up to 2 hands; it can be empty. Each Hand has 21 landmarks in
+    pixel coordinates (see utils/tracker.py and utils/gestures.py).
+
+    Keep update() for logic and draw() for pixels. Then the same state can be
+    drawn more than once (handy for previews) and the frame loop stays readable.
+    """
+
+    #: shown in the menu
+    name: str = "Unnamed power"
+    #: one-line "how to trigger it", shown in debug mode
+    hint: str = ""
+
+    @abstractmethod
+    def update(self, hands: list[Hand], frame: np.ndarray, t: float | None = None) -> None:
+        """Advance the effect. `t` is seconds on a steady clock; default is now."""
+
+    @abstractmethod
+    def draw(self, frame: np.ndarray) -> None:
+        """Draw the effect onto `frame` (BGR uint8, modified in place)."""
+
+    def reset(self) -> None:
+        """Forget all state. Called when you switch to this power."""
+
+    def debug_lines(self) -> list[str]:
+        """Text lines for the debug overlay: what the power thinks is going on."""
+        return [self.hint] if self.hint else []
+
+    def draw_debug(self, frame: np.ndarray) -> None:
+        """Optional extra debug drawing (e.g. trigger progress)."""
+
+    @staticmethod
+    def now(t: float | None) -> float:
+        return time.monotonic() if t is None else t
