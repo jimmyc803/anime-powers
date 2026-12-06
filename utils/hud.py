@@ -88,11 +88,24 @@ def draw_debug_text(frame: np.ndarray, lines: list[str]) -> None:
         _text(frame, line, (20, y0 + i * line_h), 0.5, WHITE)
 
 
-def draw_toast(frame: np.ndarray, text: str) -> None:
-    """A short message centered at the top, clear of the menu and debug panels."""
-    (_, th), _ = cv2.getTextSize(text, FONT, 0.7, 2)
-    tw = _width(text, 0.7, 2)
-    w = frame.shape[1]
-    x, y = (w - tw) // 2, 40
+def draw_prompt(frame: np.ndarray, text: str) -> None:
+    """The power's "what to do next" line, centered at the top."""
+    (_, th), _ = cv2.getTextSize(text, FONT, 0.65, 2)
+    tw = _width(text, 0.65, 2)
+    x, y = (frame.shape[1] - tw) // 2, 38
     _panel(frame, x - 14, y - th - 12, tw + 28, th + 24)
-    _text(frame, text, (x, y), 0.7, WHITE, 2)
+    _text(frame, text, (x, y), 0.65, ACCENT, 2)
+
+
+def draw_toast(frame: np.ndarray, text: str) -> None:
+    """A short message at the top right, under the recording indicator.
+
+    Top of the screen has three zones that never overlap: menu (left), the
+    power's prompt (center), messages + REC (right).
+    """
+    (_, th), _ = cv2.getTextSize(text, FONT, 0.55, 1)
+    tw = _width(text, 0.55, 1)
+    w = frame.shape[1]
+    x, y = w - 24 - tw, 78
+    _panel(frame, x - 12, y - th - 10, tw + 24, th + 20)
+    _text(frame, text, (x, y), 0.55, WHITE, 1)

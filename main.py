@@ -5,11 +5,13 @@
 
 Keys:  1-9 pick a power   d debug overlay   r start/stop recording
        c debug capture (saves frames + log to debug/)   q / Esc quit
+       Powers can use more keys, e.g. Shadow Clone Rasengan: space = next beat, 0 = reset
 """
 
 from __future__ import annotations
 
 import argparse
+import inspect
 import sys
 import time
 
@@ -23,6 +25,12 @@ from utils.smoothing import EMA
 from utils.tracker import HandTracker
 
 WINDOW = "anime-powers"
+
+
+def make_power(cls, **options):
+    """Create a power, passing only the options its constructor accepts."""
+    params = inspect.signature(cls).parameters
+    return cls(**{k: v for k, v in options.items() if k in params})
 
 
 def open_camera(index: int, width: int, height: int) -> cv2.VideoCapture:
@@ -55,6 +63,12 @@ def main() -> None:
     ap.add_argument("--height", type=int, default=720)
     ap.add_argument("--capture", action="store_true",
                     help="start with debug capture on (frames + log saved to debug/)")
+    ap.add_argument("--power", type=int, default=1, help="power to start with (menu number)")
+    ap.add_argument("--clone-mode", choices=["mirror", "copy"], default="mirror",
+                    help="Shadow Clone: mirror (faces you, reaches back) or copy (same orientation)")
+    ap.add_argument("--record-mirrored", action="store_true",
+                    help="save recordings mirrored like the preview (default: true orientation, "
+                         "so text on clothes reads correctly)")
     ap.add_argument("--swap-handedness", action="store_true",
                     help="use if debug mode shows your right hand labeled 'Left'")
     args = ap.parse_args()
@@ -66,8 +80,9 @@ def main() -> None:
     if args.capture:
         capture.start()
 
-    power_index = 0
-    power = POWERS[power_index]()
+    options = {"clone_mode": args.clone_mode}
+    power_index = min(max(args.power, 1), len(POWERS)) - 1
+    power = make_power(POWERS[power_index], **options)
     debug = False
     fps = EMA(alpha=0.1)
     last_t = time.monotonic()
@@ -95,8 +110,10 @@ def main() -> None:
             power.update(hands, frame, t)
             power.draw(frame)
 
-            # Record the clean frame: effect only, no menu or debug overlay.
-            recorder.write(frame, t)
+            # Record the clean frame: effect only, no menu or debug overlay. Flipped
+            # back to true orientation (like a phone's selfie video) unless asked not to.
+            if recorder.active:
+                recorder.write(frame if args.record_mirrored else cv2.flip(frame, 1), t)
 
             lines = power.debug_lines()
             lines.append(f"{fps.value or 0:5.1f} fps   hands: {len(hands)}")
@@ -115,6 +132,9 @@ def main() -> None:
                 power.draw_debug(frame)
                 hud.draw_debug_text(frame, lines)
             hud.draw_menu(frame, [p.name for p in POWERS], power_index, debug, capture.active)
+            prompt = power.prompt()
+            if prompt:
+                hud.draw_prompt(frame, prompt)
             if recorder.active:
                 hud.draw_recording(frame, t, recorder.elapsed(t))
             if t < toast_until:
@@ -130,9 +150,9 @@ def main() -> None:
             elif key == ord("r"):
                 h, w = frame.shape[:2]
                 recording, path = recorder.toggle((w, h), t)
-                toast = f"Recording to {path.name}" if recording else f"Saved {path}"
+                toast = f"Recording: {path.name}" if recording else f"Saved recordings/{path.name}"
+                print(f"Recording to {path}" if recording else f"Saved {path}", flush=True)
                 toast_until = t + 3.0
-                print(toast, flush=True)
             elif key == ord("c"):
                 on = capture.toggle()
                 toast = "Debug capture ON (saving to debug/)" if on else "Debug capture off"
@@ -141,9 +161,12 @@ def main() -> None:
             elif ord("1") <= key <= ord("9"):
                 i = key - ord("1")
                 if i < len(POWERS) and i != power_index:
+                    power.close()
                     power_index = i
-                    power = POWERS[i]()
+                    power = make_power(POWERS[i], **options)
                     toast, toast_until = POWERS[i].name, t + 1.5
+            elif key != 255:  # 255 = no key; anything else goes to the power (space, 0, ...)
+                power.on_key(key)
             # Closing the window with its red button also quits.
             if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                 break
@@ -152,6 +175,7 @@ def main() -> None:
         saved = recorder.stop()
         if saved:
             print(f"Saved {saved}", flush=True)
+        power.close()
         tracker.close()
         cap.release()
         cv2.destroyAllWindows()

@@ -6,9 +6,11 @@ and append the class to POWERS.
 
 from powers.base import Power
 from powers.rasengan import Rasengan
+from powers.shadow_clone import ShadowCloneRasengan
 
 POWERS: list[type[Power]] = [
     Rasengan,
+    ShadowCloneRasengan,
 ]
 
 __all__ = ["POWERS", "Power"]
