@@ -3,7 +3,10 @@
 Writes into debug/ (gitignored):
     latest.jpg        the most recent frame, always with the debug overlay drawn
     frames/*.jpg      a rolling window of recent frames (oldest deleted)
-    log.jsonl         one line per sample: time, fps, hands, the power's debug lines
+    raw/*.jpg         the same moments as clean camera frames (no effects, no overlay),
+                      so a session can be replayed offline: tools/replay_capture.py
+    log.jsonl         one line per sample: time, fps, hands, the power's debug lines;
+                      samples that saved a frame name it in "frame"
 
 Only the app's own frames are saved, never the rest of the screen.
 """
@@ -25,6 +28,7 @@ class DebugCapture:
                  log_every_s: float = 0.1, keep_frames: int = 600, width: int = 960) -> None:
         self.out_dir = Path(out_dir)
         self.frames_dir = self.out_dir / "frames"
+        self.raw_dir = self.out_dir / "raw"
         self.frame_every_s = frame_every_s
         self.log_every_s = log_every_s
         self.keep_frames = keep_frames
@@ -43,6 +47,7 @@ class DebugCapture:
 
     def start(self) -> None:
         self.frames_dir.mkdir(parents=True, exist_ok=True)
+        self.raw_dir.mkdir(parents=True, exist_ok=True)
         self._log = open(self.out_dir / "log.jsonl", "a", buffering=1)  # line-buffered
         self._log.write(json.dumps({"event": "capture_start", "wall": time.strftime("%H:%M:%S")}) + "\n")
         self.active = True
@@ -60,25 +65,40 @@ class DebugCapture:
         """True when the next call will save an image (so the caller can skip drawing otherwise)."""
         return self.active and time.monotonic() >= self._next_frame
 
-    def write(self, t: float, frame: np.ndarray | None, fps: float, hands, lines: list[str]) -> None:
+    def write(self, t: float, frame: np.ndarray | None, fps: float, hands, lines: list[str],
+              raw: np.ndarray | None = None) -> None:
+        """`frame`: the annotated frame to save (or None this time); `raw`: the clean
+        camera frame from the same moment."""
         if not self.active:
             return
         now = time.monotonic()
-        if now >= self._next_log:
-            self._next_log = now + self.log_every_s
-            self._log.write(json.dumps({
-                "t": round(t, 3), "wall": time.strftime("%H:%M:%S"), "fps": round(fps, 1),
-                "hands": [{"label": h.handedness, "score": round(h.score, 2),
-                           "pts": np.round(h.points, 1).tolist()} for h in hands],
-                "power": lines,
-            }) + "\n")
+        name = None
         if frame is not None and now >= self._next_frame:
             self._next_frame = now + self.frame_every_s
-            h, w = frame.shape[:2]
-            small = cv2.resize(frame, (self.width, int(h * self.width / w)), interpolation=cv2.INTER_AREA)
             name = time.strftime("%H%M%S") + f"_{int((now % 1) * 1000):03d}.jpg"
+            small = self._small(frame)
             cv2.imwrite(str(self.frames_dir / name), small, [cv2.IMWRITE_JPEG_QUALITY, 85])
             cv2.imwrite(str(self.out_dir / "latest.jpg"), small, [cv2.IMWRITE_JPEG_QUALITY, 85])
-            frames = sorted(self.frames_dir.glob("*.jpg"))
-            for old in frames[: max(0, len(frames) - self.keep_frames)]:
-                old.unlink(missing_ok=True)
+            if raw is not None:
+                cv2.imwrite(str(self.raw_dir / name), self._small(raw), [cv2.IMWRITE_JPEG_QUALITY, 90])
+            for folder in (self.frames_dir, self.raw_dir):
+                files = sorted(folder.glob("*.jpg"))
+                for old in files[: max(0, len(files) - self.keep_frames)]:
+                    old.unlink(missing_ok=True)
+        if name is not None or now >= self._next_log:
+            self._next_log = now + self.log_every_s
+            h, w = (frame if frame is not None else raw).shape[:2] if (frame is not None or raw is not None) else (0, 0)
+            entry = {
+                "t": round(t, 3), "wall": time.strftime("%H:%M:%S"), "fps": round(fps, 1),
+                "hands": [{"label": h_.handedness, "score": round(h_.score, 2),
+                           "pts": np.round(h_.points, 1).tolist()} for h_ in hands],
+                "power": lines,
+            }
+            if name is not None:
+                entry["frame"] = name
+                entry["size"] = [w, h]
+            self._log.write(json.dumps(entry) + "\n")
+
+    def _small(self, img: np.ndarray) -> np.ndarray:
+        h, w = img.shape[:2]
+        return cv2.resize(img, (self.width, int(h * self.width / w)), interpolation=cv2.INTER_AREA)

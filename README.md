@@ -157,6 +157,7 @@ utils/recorder.py       mp4 writer that keeps real-time speed
 utils/synthetic.py      fake hand poses for tests and previews
 tools/preview_power.py  render a power with fake hands: PNGs, mp4, timing
 tools/preview_scene.py  render the Shadow Clone scene over a clip/photo of you
+tools/replay_capture.py replay a debug-capture session (clean frames + logged hands) offline
 scripts/download_models.py
 tests/                  pytest
 ```
@@ -181,7 +182,17 @@ clip or photo of you (record one with `r`):
 python tools/preview_scene.py --background recordings/<clip>.mp4 --video
 ```
 
-It scripts the seal, the palm and the thrust, and writes
+To tune an effect on your *real* hands and room, record a session with
+`python main.py --capture`, then replay it as often as you like:
+
+```bash
+python tools/replay_capture.py --power 1      # or --power 2
+```
+
+It runs the power over the clean frames and the hand positions that were logged
+live (previews/replay/). Keys you pressed aren't replayed, only gestures.
+
+The scene preview scripts the seal, the palm and the thrust, and writes
 `previews/scene_sheet.png`, `previews/scene.mp4` and per-state timing. Measured
 on an M-series MacBook: 4–11 ms per frame for most beats, ~23 ms (95th
 percentile) during the shot, on top of ~5–10 ms of hand tracking. All timings

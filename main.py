@@ -118,6 +118,9 @@ def main() -> None:
             frame = cv2.flip(frame, 1)
             hands = tracker.detect(frame, int(t * 1000))
 
+            # Debug capture also keeps the clean camera frame, for offline replay.
+            save_frame = capture.active and capture.wants_frame  # decide once per frame
+            raw = frame.copy() if save_frame else None
             power.update(hands, frame, t)
             power.draw(frame)
 
@@ -131,12 +134,12 @@ def main() -> None:
             if capture.active:
                 # Saved frames always include the debug overlay, even if it's off on screen.
                 snap = None
-                if capture.wants_frame:
+                if save_frame:
                     snap = frame.copy()
                     hud.draw_landmarks(snap, hands)
                     power.draw_debug(snap)
                     hud.draw_debug_text(snap, lines)
-                capture.write(t, snap, fps.value or 0, hands, power.debug_lines())
+                capture.write(t, snap, fps.value or 0, hands, power.debug_lines(), raw=raw)
 
             if debug:
                 hud.draw_landmarks(frame, hands)
