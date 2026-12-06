@@ -1,0 +1,87 @@
+"""On-screen overlays: power menu, debug landmarks and text, recording dot.
+
+These are drawn *after* the frame is sent to the recorder, so recorded clips
+stay clean.
+"""
+
+from __future__ import annotations
+
+import cv2
+import numpy as np
+from mediapipe.tasks.python.vision import HandLandmarksConnections
+
+from utils.tracker import Hand
+
+FONT = cv2.FONT_HERSHEY_SIMPLEX
+WHITE = (255, 255, 255)
+DIM = (170, 170, 170)
+ACCENT = (255, 200, 90)  # light blue (BGR)
+RED = (40, 40, 230)
+
+HAND_CONNECTIONS = [(c.start, c.end) for c in HandLandmarksConnections.HAND_CONNECTIONS]
+FINGERTIPS = {4, 8, 12, 16, 20}
+
+
+def _panel(frame: np.ndarray, x: int, y: int, w: int, h: int, alpha: float = 0.55) -> None:
+    """Darken a rectangle so text on top stays readable over any background."""
+    fh, fw = frame.shape[:2]
+    x1, y1 = min(fw, x + w), min(fh, y + h)
+    if x1 <= x or y1 <= y:
+        return
+    roi = frame[y:y1, x:x1]
+    frame[y:y1, x:x1] = cv2.addWeighted(roi, 1 - alpha, np.zeros_like(roi), alpha, 0)
+
+
+def _text(frame, text, org, scale=0.5, color=WHITE, thickness=1) -> None:
+    cv2.putText(frame, text, org, FONT, scale, color, thickness, cv2.LINE_AA)
+
+
+def draw_menu(frame: np.ndarray, power_names: list[str], current: int, debug: bool) -> None:
+    line_h = 22
+    rows = len(power_names) + 2
+    width = 260
+    _panel(frame, 10, 10, width, 14 + rows * line_h)
+    y = 30
+    for i, name in enumerate(power_names):
+        selected = i == current
+        color = ACCENT if selected else DIM
+        marker = ">" if selected else " "
+        _text(frame, f"{marker} {i + 1}  {name}", (20, y), 0.55, color, 2 if selected else 1)
+        y += line_h
+    y += 4
+    _text(frame, f"d debug [{'on' if debug else 'off'}]   r record", (20, y), 0.45, DIM)
+    y += line_h - 4
+    _text(frame, "q quit", (20, y), 0.45, DIM)
+
+
+def draw_recording(frame: np.ndarray, t: float, elapsed: float) -> None:
+    w = frame.shape[1]
+    if int(t * 2) % 2 == 0:  # blink twice per second
+        cv2.circle(frame, (w - 120, 30), 9, RED, -1, cv2.LINE_AA)
+    mins, secs = divmod(int(elapsed), 60)
+    _text(frame, f"REC {mins}:{secs:02d}", (w - 104, 36), 0.55, WHITE, 2)
+
+
+def draw_landmarks(frame: np.ndarray, hands: list[Hand]) -> None:
+    for hand in hands:
+        pts = hand.points[:, :2].astype(np.int32)
+        for a, b in HAND_CONNECTIONS:
+            cv2.line(frame, tuple(pts[a]), tuple(pts[b]), (0, 255, 0), 2, cv2.LINE_AA)
+        for i, p in enumerate(pts):
+            r = 6 if i in FINGERTIPS else 4
+            cv2.circle(frame, tuple(p), r, (0, 0, 255), -1, cv2.LINE_AA)
+            cv2.circle(frame, tuple(p), r, WHITE, 1, cv2.LINE_AA)
+        wx, wy = pts[0]
+        _text(frame, f"{hand.handedness} {hand.score:.2f}", (int(wx) - 30, int(wy) + 24), 0.5, (0, 255, 0), 2)
+
+
+def draw_debug_text(frame: np.ndarray, lines: list[str]) -> None:
+    if not lines:
+        return
+    h = frame.shape[0]
+    line_h = 20
+    y0 = h - 12 - line_h * len(lines)
+    width = max(cv2.getTextSize(l, FONT, 0.5, 1)[0][0] for l in lines) + 20
+    _panel(frame, 10, y0 - 16, width, line_h * len(lines) + 16)
+    for i, line in enumerate(lines):
+        _text(frame, line, (20, y0 + i * line_h), 0.5, WHITE)
