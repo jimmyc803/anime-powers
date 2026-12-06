@@ -6,3 +6,4 @@ models/*.task
 recordings/
 previews/
 .DS_Store
+debug/

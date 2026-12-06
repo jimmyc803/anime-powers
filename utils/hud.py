@@ -41,9 +41,9 @@ def _width(text: str, scale: float, thickness: int) -> int:
     return int(cv2.getTextSize(text, FONT, scale, thickness)[0][0] * 1.06) + 2
 
 
-def draw_menu(frame: np.ndarray, power_names: list[str], current: int, debug: bool) -> None:
+def draw_menu(frame: np.ndarray, power_names: list[str], current: int, debug: bool, capturing: bool = False) -> None:
     line_h = 24
-    keys = f"d debug [{'on' if debug else 'off'}]  r record  q quit"
+    keys = f"d debug [{'on' if debug else 'off'}]  r record  c capture [{'on' if capturing else 'off'}]  q quit"
     rows = [(f"{'>' if i == current else ' '} {i + 1}  {name}", i == current) for i, name in enumerate(power_names)]
     width = max([_width(keys, 0.45, 1)] + [_width(r, 0.55, 2) for r, _ in rows]) + 24
     height = 12 + line_h * len(rows) + 20

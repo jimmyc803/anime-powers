@@ -3,7 +3,8 @@
     python main.py                  # default camera
     python main.py --camera 1       # another camera (e.g. an external webcam)
 
-Keys:  1-9 pick a power   d debug overlay   r start/stop recording   q / Esc quit
+Keys:  1-9 pick a power   d debug overlay   r start/stop recording
+       c debug capture (saves frames + log to debug/)   q / Esc quit
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import cv2
 
 from powers import POWERS
 from utils import hud
+from utils.capture import DebugCapture
 from utils.recorder import Recorder
 from utils.smoothing import EMA
 from utils.tracker import HandTracker
@@ -51,6 +53,8 @@ def main() -> None:
     ap.add_argument("--camera", type=int, default=0, help="camera index (default 0)")
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=720)
+    ap.add_argument("--capture", action="store_true",
+                    help="start with debug capture on (frames + log saved to debug/)")
     ap.add_argument("--swap-handedness", action="store_true",
                     help="use if debug mode shows your right hand labeled 'Left'")
     args = ap.parse_args()
@@ -58,6 +62,9 @@ def main() -> None:
     cap = open_camera(args.camera, args.width, args.height)
     tracker = HandTracker(num_hands=2, swap_handedness=args.swap_handedness)
     recorder = Recorder(fps=30)
+    capture = DebugCapture()
+    if args.capture:
+        capture.start()
 
     power_index = 0
     power = POWERS[power_index]()
@@ -67,7 +74,7 @@ def main() -> None:
     toast, toast_until = "", 0.0
 
     cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
-    print("anime-powers running. Keys: 1-9 power, d debug, r record, q quit.")
+    print("anime-powers running. Keys: 1-9 power, d debug, r record, c capture, q quit.", flush=True)
 
     try:
         while True:
@@ -91,13 +98,23 @@ def main() -> None:
             # Record the clean frame: effect only, no menu or debug overlay.
             recorder.write(frame, t)
 
+            lines = power.debug_lines()
+            lines.append(f"{fps.value or 0:5.1f} fps   hands: {len(hands)}")
+            if capture.active:
+                # Saved frames always include the debug overlay, even if it's off on screen.
+                snap = None
+                if capture.wants_frame:
+                    snap = frame.copy()
+                    hud.draw_landmarks(snap, hands)
+                    power.draw_debug(snap)
+                    hud.draw_debug_text(snap, lines)
+                capture.write(t, snap, fps.value or 0, hands, power.debug_lines())
+
             if debug:
                 hud.draw_landmarks(frame, hands)
                 power.draw_debug(frame)
-                lines = power.debug_lines()
-                lines.append(f"{fps.value or 0:5.1f} fps   hands: {len(hands)}")
                 hud.draw_debug_text(frame, lines)
-            hud.draw_menu(frame, [p.name for p in POWERS], power_index, debug)
+            hud.draw_menu(frame, [p.name for p in POWERS], power_index, debug, capture.active)
             if recorder.active:
                 hud.draw_recording(frame, t, recorder.elapsed(t))
             if t < toast_until:
@@ -115,7 +132,12 @@ def main() -> None:
                 recording, path = recorder.toggle((w, h), t)
                 toast = f"Recording to {path.name}" if recording else f"Saved {path}"
                 toast_until = t + 3.0
-                print(toast)
+                print(toast, flush=True)
+            elif key == ord("c"):
+                on = capture.toggle()
+                toast = "Debug capture ON (saving to debug/)" if on else "Debug capture off"
+                toast_until = t + 2.0
+                print(toast, flush=True)
             elif ord("1") <= key <= ord("9"):
                 i = key - ord("1")
                 if i < len(POWERS) and i != power_index:
@@ -126,9 +148,10 @@ def main() -> None:
             if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                 break
     finally:
+        capture.stop()
         saved = recorder.stop()
         if saved:
-            print(f"Saved {saved}")
+            print(f"Saved {saved}", flush=True)
         tracker.close()
         cap.release()
         cv2.destroyAllWindows()
