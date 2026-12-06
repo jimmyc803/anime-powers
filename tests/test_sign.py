@@ -74,3 +74,10 @@ def test_hand_simply_leaving_is_not_a_thrust():
     for i in range(10):
         th.update(100.0, i / 30)
     assert not th.update(None, 10 / 30)
+
+
+def test_sword_pose_ignores_a_half_straight_pinky():
+    """In the seal the pinky is hidden and MediaPipe often reads it as half out."""
+    pose = [list(pt) for pt in SWORD]
+    pose[19], pose[20] = [0.42, -1.00], [0.46, -1.10]  # pinky DIP/TIP pushed out past the PIP
+    assert sword_pose(make_hand(pose))

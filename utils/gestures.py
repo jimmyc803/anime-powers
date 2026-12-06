@@ -211,20 +211,25 @@ class HoldTrigger:
 SIGN_MIN_ANGLE = 55.0   # degrees between the two finger pairs (90 = a perfect +)
 SIGN_MAX_ANGLE = 125.0
 SIGN_MAX_GAP = 0.45     # closest distance between the finger pairs, in hand sizes
+SWORD_EXTENDED = 1.10   # a bit looser than EXTENDED_RATIO: crossed fingers foreshorten
 
 
 def sword_pose(hand: Hand) -> bool:
-    """Index and middle extended, ring and pinky curled. The thumb is ignored:
-    in the seal it's tucked away and often hidden behind the other hand."""
+    """Index and middle extended, ring curled.
+
+    The pinky and thumb are ignored. In the seal they're tucked behind the other
+    hand, so MediaPipe has to guess them, and it usually guesses "half straight":
+    on real recorded attempts a curled pinky passed a "curled" check only 31% of
+    the time, while the ring finger read correctly 97-99% of the time.
+    """
     wrist = hand.points[WRIST]
 
     def ratio(pip: int, tip: int) -> float:
         return distance(hand.points[tip], wrist) / max(1e-6, distance(hand.points[pip], wrist))
 
-    two_out = ratio(INDEX_PIP, INDEX_TIP) > EXTENDED_RATIO and ratio(MIDDLE_PIP, MIDDLE_TIP) > EXTENDED_RATIO
-    # Curled is checked leniently: a half-curled ring finger is common while signing.
-    two_in = ratio(RING_PIP, RING_TIP) < 1.08 and ratio(PINKY_PIP, PINKY_TIP) < 1.08
-    return two_out and two_in
+    two_out = ratio(INDEX_PIP, INDEX_TIP) > SWORD_EXTENDED and ratio(MIDDLE_PIP, MIDDLE_TIP) > SWORD_EXTENDED
+    ring_in = ratio(RING_PIP, RING_TIP) < 1.08  # lenient: a half-curled ring finger is common
+    return two_out and ring_in
 
 
 def two_finger_segment(hand: Hand) -> tuple[np.ndarray, np.ndarray]:
