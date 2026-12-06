@@ -1,0 +1,5 @@
+# MediaPipe pulls in opencv-contrib-python itself. Don't also install
+# opencv-python: both packages ship the same `cv2` module and clobber each other.
+mediapipe==1.3.0
+opencv-contrib-python==5.1.0.95
+numpy>=2.0
