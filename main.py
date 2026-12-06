@@ -33,6 +33,15 @@ def make_power(cls, **options):
     return cls(**{k: v for k, v in options.items() if k in params})
 
 
+def try_make_power(cls, **options):
+    """make_power, but a missing model file gives a message instead of a crash."""
+    try:
+        return make_power(cls, **options), None
+    except FileNotFoundError as e:
+        print(e, flush=True)
+        return None, f"{cls.name}: model missing. Run python scripts/download_models.py"
+
+
 def open_camera(index: int, width: int, height: int) -> cv2.VideoCapture:
     # AVFoundation is the native macOS camera backend; elsewhere let OpenCV choose.
     backend = cv2.CAP_AVFOUNDATION if sys.platform == "darwin" else cv2.CAP_ANY
@@ -82,11 +91,13 @@ def main() -> None:
 
     options = {"clone_mode": args.clone_mode}
     power_index = min(max(args.power, 1), len(POWERS)) - 1
-    power = make_power(POWERS[power_index], **options)
+    power, error = try_make_power(POWERS[power_index], **options)
+    if power is None:  # fall back to the first power
+        power_index, power = 0, make_power(POWERS[0], **options)
     debug = False
     fps = EMA(alpha=0.1)
     last_t = time.monotonic()
-    toast, toast_until = "", 0.0
+    toast, toast_until = (error or ""), (time.monotonic() + 6.0 if error else 0.0)
 
     cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
     print("anime-powers running. Keys: 1-9 power, d debug, r record, c capture, q quit.", flush=True)
@@ -161,10 +172,13 @@ def main() -> None:
             elif ord("1") <= key <= ord("9"):
                 i = key - ord("1")
                 if i < len(POWERS) and i != power_index:
-                    power.close()
-                    power_index = i
-                    power = make_power(POWERS[i], **options)
-                    toast, toast_until = POWERS[i].name, t + 1.5
+                    new_power, error = try_make_power(POWERS[i], **options)
+                    if new_power is None:
+                        toast, toast_until = error, t + 6.0
+                    else:
+                        power.close()
+                        power, power_index = new_power, i
+                        toast, toast_until = POWERS[i].name, t + 1.5
             elif key != 255:  # 255 = no key; anything else goes to the power (space, 0, ...)
                 power.on_key(key)
             # Closing the window with its red button also quits.

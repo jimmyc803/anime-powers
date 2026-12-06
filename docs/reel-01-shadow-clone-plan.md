@@ -90,7 +90,7 @@ Decisions made while you were away (each is a setting I can change):
 | Question | Decision | Why |
 |---|---|---|
 | Clone movement | **Mirror clone with a 0.25 s delay**: the clone is you reflected across a vertical line beside you | It faces you, and when you reach toward it, it reaches back, so your hands meet at the ball like in the reference. The delay makes it read as a second person, not a reflection. A `copy` mode (same orientation, no flip) is available too |
-| Orientation | **Landscape 16:9** by default; `--vertical` crops a 9:16 window that follows the action | The MacBook camera is landscape; vertical is offered as a crop for Reels/TikTok |
+| Orientation | **Landscape 16:9**; crop to 9:16 in your editor | The MacBook camera is landscape. A built-in vertical crop of 720p would be only ~405 px wide, so it's left to the editor for now (not built) |
 | Shoot | **Thrust your palm at the camera** (hand suddenly gets bigger) → ball flies into the lens → whiteout | Matches the clip's ending and fills the screen |
 | Backups | **Space** advances to the next beat, **0** resets the scene | So filming never depends on gesture detection |
 | Recording | Saved **un-mirrored** (like iPhone selfie video), so text on clothes reads correctly | The preview stays mirrored so it feels natural |
@@ -138,3 +138,18 @@ READY --sign again--> clone poofs out --> IDLE          0 --> IDLE from anywhere
 - `tools/preview_scene.py` over real debug frames: look at every beat, time every frame (budget 33 ms).
 - An independent code review by a separate agent before calling it done.
 - Live camera test is yours: `python main.py --capture`, press 2.
+
+## Status (end of 2026-12-06 build)
+
+Built and committed: everything in the tables above except a built-in vertical crop.
+Verified without a camera: 64 unit tests (sign, thrust, scene state machine, clone
+reflection), the scene preview over a real frame of you, and the real `main()` driven by
+a fake camera and scripted keys. An independent review agent fuzzed the scene (random
+hands, keys, off-screen and huge sizes) and found no crashes; its six findings
+(sprite-cache memory, keyboard-only charge fizzling, triggers not reset between
+rounds, ball hopping between two open hands, full-frame compositing, a missing model
+crashing mid-frame) are all fixed.
+
+Not verified yet (needs your camera): whether MediaPipe tracks both hands well
+enough while they're crossed in the seal, the thrust on a real fast push, and clone
+edges in your lighting.

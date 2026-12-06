@@ -58,7 +58,15 @@ IDLE, CHARGING, ACTIVE, FADING = "idle", "charging", "active", "fading"
 _REF_RADIUS = 200
 
 
-@lru_cache(maxsize=96)
+def _bucket_radius(R: float) -> int:
+    """Round a radius to 5 % steps. The ball's size changes every frame while
+    charging; without buckets every frame would build (and cache) a new sprite,
+    and big ones are several MB each."""
+    k = round(math.log(max(R, 4.0)) / math.log(1.05))
+    return max(4, int(round(1.05 ** k)))
+
+
+@lru_cache(maxsize=32)
 def _body_sprite(radius: int) -> np.ndarray:
     """The ball body at one radius (pixels).
 
@@ -72,7 +80,7 @@ def _body_sprite(radius: int) -> np.ndarray:
     return cv2.resize(ref, (size, size), interpolation=interp)
 
 
-@lru_cache(maxsize=96)
+@lru_cache(maxsize=32)
 def _body_shadow(radius: int) -> np.ndarray:
     """Single-channel soft mask matching the body sprite, for darken_under()."""
     return _body_sprite(radius).max(axis=2)
@@ -304,7 +312,7 @@ class RasenganFX:
         # 1. Body
         if R >= 3 and intensity > 0:
             flicker = 0.94 + 0.06 * math.sin(t * 41) * math.sin(t * 17)
-            radius = max(4, int(round(R / 2)) * 2)
+            radius = _bucket_radius(R)
             darken_under(frame, _body_shadow(radius), (cx, cy), shadow * min(1.0, intensity))
             blit_additive(frame, _body_sprite(radius), (cx, cy), intensity * flicker + self.flash * 0.7)
 

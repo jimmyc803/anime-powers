@@ -31,6 +31,7 @@ class _Snapshot:
     t: float
     frame: np.ndarray
     mask: np.ndarray  # uint8, 255 = person
+    box: tuple[int, int, int, int]  # x, y, w, h of the person in this frame
     hands: list[Hand]
 
 
@@ -41,7 +42,8 @@ class CloneCompositor:
         self.delay_s = delay_s
         self.mode = mode
         self.spacing = spacing  # 1.0 = shoulders roughly touching; bigger = further apart
-        self._history: deque[_Snapshot] = deque(maxlen=45)
+        # Only ~delay worth of frames is ever used (at up to 60 fps), plus slack.
+        self._history: deque[_Snapshot] = deque(maxlen=int(delay_s * 60) + 10)
         self.matrix: np.ndarray | None = None  # 2x3 affine: live coords -> clone coords
         self.mirror_x: float | None = None     # mirror mode: x of the mirror line
         self.side = 1                          # +1 clone to your right on screen, -1 left
@@ -49,8 +51,10 @@ class CloneCompositor:
 
     # -- history --------------------------------------------------------------
     def push(self, t: float, frame: np.ndarray, mask: np.ndarray, hands: list[Hand]) -> None:
-        mask8 = (np.clip(mask, 0, 1) * 255).astype(np.uint8)
-        self._history.append(_Snapshot(t, frame.copy(), mask8, [Hand(h.points.copy(), h.handedness, h.score) for h in hands]))
+        mask8 = cv2.convertScaleAbs(mask, alpha=255.0)  # 0..1 float -> 0..255, saturating
+        box = cv2.boundingRect(cv2.threshold(mask8, 5, 255, cv2.THRESH_BINARY)[1])
+        hands_copy = [Hand(h.points.copy(), h.handedness, h.score) for h in hands]
+        self._history.append(_Snapshot(t, frame.copy(), mask8, box, hands_copy))
 
     def _delayed(self, t: float) -> _Snapshot | None:
         if not self._history:
@@ -128,21 +132,28 @@ class CloneCompositor:
         if snap is None:
             return
         h, w = frame.shape[:2]
-        cmask = cv2.warpAffine(snap.mask, self.matrix, (w, h), flags=cv2.INTER_LINEAR, borderValue=0).astype(np.float32) / 255.0
-        alpha = cmask * (1.0 - live_mask)
-        if visibility < 0.999:
-            alpha *= visibility
-        box = cv2.boundingRect((alpha > 0.02).astype(np.uint8))
-        x, y, bw, bh = box
-        if bw == 0 or bh == 0:
+        sx, sy, sw, sh = snap.box
+        if sw == 0 or sh == 0:
             return
-        x0, y0, x1, y1 = x, y, x + bw, y + bh
+        # Where the person's box lands after the move/mirror, clipped to the frame.
+        m = self.matrix
+        xa, xb = m[0, 0] * sx + m[0, 2], m[0, 0] * (sx + sw) + m[0, 2]
+        x0, x1 = max(0, int(min(xa, xb)) - 1), min(w, int(max(xa, xb)) + 2)
+        y0, y1 = max(0, sy), min(h, sy + sh)
+        if x1 <= x0 or y1 <= y0:
+            return
         self.bbox = (x0, y0, x1, y1)
-        # Warp only the strip of the old frame we need: the clone box mapped back.
-        clone = cv2.warpAffine(snap.frame, self.matrix, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-        a = alpha[y0:y1, x0:x1, None]
-        roi = frame[y0:y1, x0:x1].astype(np.float32)
-        frame[y0:y1, x0:x1] = (roi * (1.0 - a) + clone[y0:y1, x0:x1].astype(np.float32) * a).astype(np.uint8)
+        # Warp straight into that box only (shift the matrix by the box origin).
+        mr = m.copy()
+        mr[0, 2] -= x0
+        mr[1, 2] -= y0
+        size = (x1 - x0, y1 - y0)
+        cmask = cv2.warpAffine(snap.mask, mr, size, flags=cv2.INTER_LINEAR, borderValue=0)
+        clone = cv2.warpAffine(snap.frame, mr, size, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        alpha = cmask.astype(np.float32) * (visibility / 255.0)
+        alpha *= 1.0 - live_mask[y0:y1, x0:x1]
+        roi = frame[y0:y1, x0:x1]
+        frame[y0:y1, x0:x1] = cv2.blendLinear(roi, clone, 1.0 - alpha, alpha)
 
     def clone_extent_box(self, live_mask: np.ndarray) -> tuple[int, int, int, int] | None:
         """Where the clone will stand, even before it's visible (for the smoke)."""

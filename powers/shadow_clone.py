@@ -63,7 +63,10 @@ class ShadowCloneRasengan(Power):
 
     def __init__(self, seed: int | None = None, clone_mode: str = "mirror", segmenter=None) -> None:
         self.rng = np.random.default_rng(seed)
-        self._segmenter = segmenter  # injectable for tests/previews; created lazily otherwise
+        if segmenter is None:  # injectable for tests; otherwise load the model now
+            from utils.segmentation import PersonSegmenter
+            segmenter = PersonSegmenter()  # raises FileNotFoundError if the model is missing
+        self._segmenter = segmenter
         self.clone = CloneCompositor(delay_s=0.25, mode=clone_mode)
         self.smoke = SmokePoof(self.rng)
         self.ball = RasenganFX(self.rng, streaks=42, ribbons=6, charge_s=TIMING["charge"], fade_s=0.5, thin=True)
@@ -82,6 +85,7 @@ class ShadowCloneRasengan(Power):
         self._advance = False
         self._sign_was_active = False
         self._clone_poofed = False
+        self._key_charge = False   # charge started with space: don't fizzle for lack of a palm
         self.sign = read_shadow_clone_sign([])
         self.mask: np.ndarray | None = None
         self.palm = None            # (center, size) of the hand holding the ball, raw
@@ -164,6 +168,7 @@ class ShadowCloneRasengan(Power):
             if sign_fired:
                 self._start_dismiss()
             elif palm_ready or advance:
+                self._key_charge = self.palm is None
                 if self.palm is None:  # space with no palm: charge where the clone's hands meet yours
                     self._fallback_palm()
                 self._go(CHARGING)
@@ -171,18 +176,20 @@ class ShadowCloneRasengan(Power):
             if self.ball.state == BALL_ACTIVE:
                 self._go(FULL)
                 self.shake_amp = 2.0
+                self.thrust.reset()  # growth during the charge must not count as a thrust
             elif advance:  # space while charging: skip to full power
                 self.ball.level = 0.999
                 self.palm_seen_t = t
-            elif t - self.palm_seen_t > TIMING["palm_lost_charge"]:
+            elif not self._key_charge and t - self.palm_seen_t > TIMING["palm_lost_charge"]:
                 self._go(FIZZLE)
         elif s == FULL:
             if thrust or advance:
                 self._start_shot()
-            elif t - self.palm_seen_t > TIMING["palm_lost_full"]:
+            elif not self._key_charge and t - self.palm_seen_t > TIMING["palm_lost_full"]:
                 self._go(FIZZLE)
         elif s == FIZZLE:
             if self.ball.finished:
+                self._key_charge = False
                 self._go(READY)
         elif s == SHOT:
             if self.state_t >= TIMING["shot"]:
@@ -209,25 +216,33 @@ class ShadowCloneRasengan(Power):
             self.shake_amp = max(self.shake_amp, 1.6)
 
     def _track_palm(self, hands: list[Hand], t: float) -> None:
-        """Pick the open hand nearest the clone (where the ball is held)."""
-        best = None
+        """Pick the open hand holding the ball: the one it was in last frame if
+        it's still there (so it can't hop between two open hands), otherwise the
+        open hand nearest the clone."""
+        candidates = []
         for hand in hands:
             r = read_palm(hand)
-            if not all(r.fingers[f] for f in ("index", "middle", "ring", "pinky")):
-                continue
-            # Nearest to the mirror line if the clone is placed, else the biggest hand.
-            if self.clone.mirror_x is not None:
-                score = -abs(r.center[0] - self.clone.mirror_x)
-            elif self.clone.placed and self.clone.bbox:
-                score = -abs(r.center[0] - (self.clone.bbox[0] + self.clone.bbox[2]) / 2)
-            else:
-                score = r.size
-            if best is None or score > best[0]:
-                best = (score, r)
-        if best is None:
+            if all(r.fingers[f] for f in ("index", "middle", "ring", "pinky")):
+                candidates.append(r)
+        if not candidates:
             self.palm = None
             return
-        r = best[1]
+        prev = self.palm
+        r = None
+        if prev is not None:
+            near = [c for c in candidates if distance(c.center, prev[0]) < 1.2 * max(prev[1], 30)]
+            if near:
+                r = min(near, key=lambda c: distance(c.center, prev[0]))
+        if r is None:
+            if self.clone.mirror_x is not None:  # nearest to the mirror line
+                r = min(candidates, key=lambda c: abs(c.center[0] - self.clone.mirror_x))
+            elif self.clone.placed and self.clone.bbox:
+                mid = (self.clone.bbox[0] + self.clone.bbox[2]) / 2
+                r = min(candidates, key=lambda c: abs(c.center[0] - mid))
+            else:
+                r = max(candidates, key=lambda c: c.size)
+            if prev is not None:
+                self.thrust.reset()  # switched hands: their sizes aren't comparable
         self.palm = (r.center, r.size)
         if t - self.palm_seen_t > 0.4:
             self.pos_filter.reset()
@@ -256,6 +271,8 @@ class ShadowCloneRasengan(Power):
 
     def _start_dismiss(self) -> None:
         self._go(DISMISS)
+        self.palm_trigger.reset()
+        self.thrust.reset()
         if self.clone.bbox:
             self.smoke.burst(self.clone.bbox, count=32, power=0.85, shy_dir=-self.clone.side)
 
@@ -274,6 +291,9 @@ class ShadowCloneRasengan(Power):
     def _finish(self) -> None:
         self.clone.clear()
         self.visibility = 0.0
+        self._key_charge = False
+        self.palm_trigger.reset()
+        self.thrust.reset()
         self._go(IDLE)
 
     def _update_visibility(self) -> None:

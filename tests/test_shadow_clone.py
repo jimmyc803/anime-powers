@@ -137,3 +137,34 @@ def test_copy_clone_keeps_orientation():
     c.push(0.0, np.zeros((H, W, 3), np.uint8), mask, [h])
     (ch,) = c.clone_hands(0.0)
     assert ch.handedness == "Right" and ch.points[0, 0] != 400
+
+
+def test_one_space_charges_fully_without_a_palm():
+    s = make_scene()
+    t = run(s, 1.2, keys={2: " "})
+    assert s.state == sc.READY
+    t = run(s, sc.TIMING["charge"] + 0.4, keys={1: " "}, t0=t)  # one press, no hands at all
+    assert s.state == sc.FULL
+
+
+def test_palm_hold_is_cleared_between_rounds():
+    s = make_scene()
+    t = run(s, 1.2, keys={2: " "})
+    t = run(s, 0.3, keys={1: " ", 3: " ", 6: " "}, t0=t)      # charge, full, shoot
+    run(s, sc.TIMING["shot"] + sc.TIMING["impact"] + 0.2, t0=t)
+    assert s.state == sc.IDLE
+    assert s.palm_trigger.progress == 0.0
+
+
+def test_two_open_hands_do_not_fire_a_false_thrust():
+    s = make_scene()
+    t = run(s, 1.2, keys={2: " "})
+    t = run(s, sc.TIMING["charge"] + 1.0, lambda _: palm_near_clone(s), t0=t)
+    assert s.state == sc.FULL
+    far = make_hand(OPEN_PALM, (1150, 300), 160)  # a second, bigger open hand far away
+
+    def both(tt):
+        hands = palm_near_clone(s) + [far]
+        return hands if int(tt * 30) % 2 else hands[::-1]  # order flips every frame
+    run(s, 1.0, both, t0=t)
+    assert s.state == sc.FULL
