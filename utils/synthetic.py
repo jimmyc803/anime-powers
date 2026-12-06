@@ -33,6 +33,35 @@ FIST = [
     (0.33, -0.75), (0.38, -0.88), (0.36, -0.73), (0.33, -0.62),
 ]
 
+# "Sword" hand for the Shadow Clone seal: index + middle straight and together,
+# ring + pinky curled, thumb folded across the palm.
+SWORD = [
+    (0.00, 0.00),
+    (-0.22, -0.15), (-0.30, -0.35), (-0.18, -0.55), (-0.02, -0.65),
+    (-0.10, -0.85), (-0.09, -1.22), (-0.08, -1.45), (-0.07, -1.63),
+    (0.05, -0.90), (0.06, -1.30), (0.06, -1.55), (0.06, -1.75),
+    (0.20, -0.85), (0.24, -1.00), (0.21, -0.82), (0.17, -0.68),
+    (0.33, -0.75), (0.38, -0.88), (0.35, -0.74), (0.31, -0.63),
+]
+
+
+def sign_hands(center=(640, 360), size: float = 110.0, angle_deg: float = 90.0, offset=(0.0, 0.0)):
+    """Two sword hands making the Shadow Clone seal around `center`.
+
+    The right hand points up; the left hand is rotated by `angle_deg` and pushed
+    so its fingers cross the right hand's fingers. `offset` (in hand sizes) moves
+    the left hand away to make near-misses for tests.
+    """
+    cx, cy = center
+    right = make_hand(SWORD, (cx, cy + 0.55 * size), size, angle_deg=0, handedness="Right")
+    left = make_hand(SWORD, (0, 0), size, angle_deg=angle_deg, handedness="Left")
+    # Put the left hand's fingertips-to-knuckles midpoint on the right hand's fingers.
+    fingers_r = right.points[[6, 7, 10, 11], :2].mean(axis=0)
+    fingers_l = left.points[[6, 10], :2].mean(axis=0)
+    shift = fingers_r - fingers_l + np.array(offset, dtype=np.float32) * size
+    left.points[:, :2] += shift
+    return [right, left]
+
 
 def make_hand(
     pose=OPEN_PALM,

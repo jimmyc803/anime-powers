@@ -17,6 +17,7 @@ working whether your hand is close to the camera or far away.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -200,3 +201,130 @@ class HoldTrigger:
         self.active = False
         self._on_since = None
         self._off_since = None
+
+
+# ---------------------------------------------------------------------------
+# Shadow Clone sign: both hands in "sword" pose (index + middle straight, ring +
+# pinky curled), one pair vertical and one horizontal, crossed into a "+".
+# ---------------------------------------------------------------------------
+
+SIGN_MIN_ANGLE = 55.0   # degrees between the two finger pairs (90 = a perfect +)
+SIGN_MAX_ANGLE = 125.0
+SIGN_MAX_GAP = 0.45     # closest distance between the finger pairs, in hand sizes
+
+
+def sword_pose(hand: Hand) -> bool:
+    """Index and middle extended, ring and pinky curled. The thumb is ignored:
+    in the seal it's tucked away and often hidden behind the other hand."""
+    wrist = hand.points[WRIST]
+
+    def ratio(pip: int, tip: int) -> float:
+        return distance(hand.points[tip], wrist) / max(1e-6, distance(hand.points[pip], wrist))
+
+    two_out = ratio(INDEX_PIP, INDEX_TIP) > EXTENDED_RATIO and ratio(MIDDLE_PIP, MIDDLE_TIP) > EXTENDED_RATIO
+    # Curled is checked leniently: a half-curled ring finger is common while signing.
+    two_in = ratio(RING_PIP, RING_TIP) < 1.08 and ratio(PINKY_PIP, PINKY_TIP) < 1.08
+    return two_out and two_in
+
+
+def two_finger_segment(hand: Hand) -> tuple[np.ndarray, np.ndarray]:
+    """The index+middle pair as one line segment: knuckles midpoint -> fingertips midpoint."""
+    base = hand.points[[INDEX_MCP, MIDDLE_MCP], :2].mean(axis=0)
+    tip = hand.points[[INDEX_TIP, MIDDLE_TIP], :2].mean(axis=0)
+    return base, tip
+
+
+def segment_distance(p1, p2, q1, q2) -> tuple[float, np.ndarray]:
+    """Shortest distance between segments p1-p2 and q1-q2, and the midpoint of the
+    closest pair of points (where the segments 'cross'). 0 if they intersect."""
+    p1, p2, q1, q2 = (np.asarray(v, dtype=np.float64) for v in (p1, p2, q1, q2))
+    d1, d2, r = p2 - p1, q2 - q1, p1 - q1
+    a, e, f = d1 @ d1, d2 @ d2, d2 @ r
+    if a < 1e-9 or e < 1e-9:
+        return float(np.linalg.norm(r)), (p1 + q1) / 2
+    c, b = d1 @ r, d1 @ d2
+    denom = a * e - b * b
+    s = np.clip((b * f - c * e) / denom, 0.0, 1.0) if denom > 1e-9 else 0.0
+    t = (b * s + f) / e
+    if t < 0:
+        t, s = 0.0, np.clip(-c / a, 0.0, 1.0)
+    elif t > 1:
+        t, s = 1.0, np.clip((b - c) / a, 0.0, 1.0)
+    cp, cq = p1 + d1 * s, q1 + d2 * t
+    return float(np.linalg.norm(cp - cq)), (cp + cq) / 2
+
+
+@dataclass
+class SignReading:
+    """How close the current hands are to the Shadow Clone sign, part by part."""
+
+    hands: int
+    swords: tuple[bool, ...] = ()
+    angle: float = 0.0        # degrees between finger pairs
+    gap: float = 99.0         # closest distance between finger pairs, in hand sizes
+    center: np.ndarray | None = None  # where the fingers cross (pixels)
+    is_sign: bool = False
+
+    def describe(self) -> str:
+        if self.hands < 2:
+            return f"sign: need 2 hands (see {self.hands})"
+        sw = "".join("Y" if s else "n" for s in self.swords)
+        return (f"sign: sword {sw}  angle {self.angle:3.0f}  gap {self.gap:4.2f}  "
+                f"{'SIGN' if self.is_sign else '-'}")
+
+
+def read_shadow_clone_sign(hands: list[Hand]) -> SignReading:
+    if len(hands) < 2:
+        return SignReading(hands=len(hands))
+    # With more than 2 hands (rare), use the two closest together.
+    best = None
+    for i in range(len(hands)):
+        for j in range(i + 1, len(hands)):
+            a, b = hands[i], hands[j]
+            gap_px, center = segment_distance(*two_finger_segment(a), *two_finger_segment(b))
+            if best is None or gap_px < best[0]:
+                best = (gap_px, center, a, b)
+    gap_px, center, a, b = best
+    size = (hand_size(a) + hand_size(b)) / 2
+    da = np.subtract(*two_finger_segment(a)[::-1])
+    db = np.subtract(*two_finger_segment(b)[::-1])
+    cos = abs(float(da @ db)) / max(1e-6, float(np.linalg.norm(da) * np.linalg.norm(db)))
+    angle = math.degrees(math.acos(min(1.0, cos)))  # 0..90, folded: direction sign doesn't matter
+    swords = (sword_pose(a), sword_pose(b))
+    gap = gap_px / max(1e-6, size)
+    is_sign = all(swords) and SIGN_MIN_ANGLE <= angle <= SIGN_MAX_ANGLE and gap <= SIGN_MAX_GAP
+    return SignReading(hands=len(hands), swords=swords, angle=angle, gap=gap, center=center, is_sign=is_sign)
+
+
+class ThrustDetector:
+    """Fires once when a hand is pushed quickly toward the camera.
+
+    A hand moving toward the camera looks bigger, so: the hand's size now is at
+    least `growth` times its smallest size within the last `window_s` seconds.
+    """
+
+    def __init__(self, window_s: float = 0.3, growth: float = 1.3, cooldown_s: float = 0.6) -> None:
+        self.window_s = window_s
+        self.growth = growth
+        self.cooldown_s = cooldown_s
+        self._hist: list[tuple[float, float]] = []
+        self._until = -1e9
+        self.ratio = 1.0  # latest size / window minimum, for the debug overlay
+
+    def update(self, size: float | None, t: float) -> bool:
+        if size is None or size <= 0:
+            self._hist.clear()
+            self.ratio = 1.0
+            return False
+        self._hist.append((t, size))
+        self._hist = [(ht, hs) for ht, hs in self._hist if t - ht <= self.window_s]
+        self.ratio = size / min(hs for _, hs in self._hist)
+        if t >= self._until and self.ratio >= self.growth:
+            self._until = t + self.cooldown_s
+            self._hist.clear()
+            return True
+        return False
+
+    def reset(self) -> None:
+        self._hist.clear()
+        self.ratio = 1.0
