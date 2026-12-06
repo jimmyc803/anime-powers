@@ -52,6 +52,10 @@ class Recorder:
             self._writer.write(frame)
         self._written += repeats
 
+    def elapsed(self, t: float) -> float:
+        """Seconds since recording started (0 when not recording)."""
+        return t - self._t0 if self.active else 0.0
+
     def stop(self) -> Path | None:
         if self._writer is None:
             return None

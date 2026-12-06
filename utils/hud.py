@@ -36,22 +36,23 @@ def _text(frame, text, org, scale=0.5, color=WHITE, thickness=1) -> None:
     cv2.putText(frame, text, org, FONT, scale, color, thickness, cv2.LINE_AA)
 
 
+def _width(text: str, scale: float, thickness: int) -> int:
+    # Small safety margin: OpenCV 5's anti-aliased font draws a little wider than it measures.
+    return int(cv2.getTextSize(text, FONT, scale, thickness)[0][0] * 1.06) + 2
+
+
 def draw_menu(frame: np.ndarray, power_names: list[str], current: int, debug: bool) -> None:
-    line_h = 22
-    rows = len(power_names) + 2
-    width = 260
-    _panel(frame, 10, 10, width, 14 + rows * line_h)
-    y = 30
-    for i, name in enumerate(power_names):
-        selected = i == current
-        color = ACCENT if selected else DIM
-        marker = ">" if selected else " "
-        _text(frame, f"{marker} {i + 1}  {name}", (20, y), 0.55, color, 2 if selected else 1)
+    line_h = 24
+    keys = f"d debug [{'on' if debug else 'off'}]  r record  q quit"
+    rows = [(f"{'>' if i == current else ' '} {i + 1}  {name}", i == current) for i, name in enumerate(power_names)]
+    width = max([_width(keys, 0.45, 1)] + [_width(r, 0.55, 2) for r, _ in rows]) + 24
+    height = 12 + line_h * len(rows) + 20
+    _panel(frame, 10, 10, width, height)
+    y = 32
+    for text, selected in rows:
+        _text(frame, text, (20, y), 0.55, ACCENT if selected else DIM, 2 if selected else 1)
         y += line_h
-    y += 4
-    _text(frame, f"d debug [{'on' if debug else 'off'}]   r record", (20, y), 0.45, DIM)
-    y += line_h - 4
-    _text(frame, "q quit", (20, y), 0.45, DIM)
+    _text(frame, keys, (20, y - 2), 0.45, DIM)
 
 
 def draw_recording(frame: np.ndarray, t: float, elapsed: float) -> None:
@@ -81,7 +82,17 @@ def draw_debug_text(frame: np.ndarray, lines: list[str]) -> None:
     h = frame.shape[0]
     line_h = 20
     y0 = h - 12 - line_h * len(lines)
-    width = max(cv2.getTextSize(l, FONT, 0.5, 1)[0][0] for l in lines) + 20
+    width = max(_width(l, 0.5, 1) for l in lines) + 12
     _panel(frame, 10, y0 - 16, width, line_h * len(lines) + 16)
     for i, line in enumerate(lines):
         _text(frame, line, (20, y0 + i * line_h), 0.5, WHITE)
+
+
+def draw_toast(frame: np.ndarray, text: str) -> None:
+    """A short message centered at the top, clear of the menu and debug panels."""
+    (_, th), _ = cv2.getTextSize(text, FONT, 0.7, 2)
+    tw = _width(text, 0.7, 2)
+    w = frame.shape[1]
+    x, y = (w - tw) // 2, 40
+    _panel(frame, x - 14, y - th - 12, tw + 28, th + 24)
+    _text(frame, text, (x, y), 0.7, WHITE, 2)
