@@ -3,6 +3,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 models/*.task
+models/*.tflite
 recordings/
 previews/
 .DS_Store

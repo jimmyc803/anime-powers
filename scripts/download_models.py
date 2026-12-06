@@ -13,18 +13,33 @@ from pathlib import Path
 
 MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
 
-# name -> URL. A .task file is a zip bundle holding the model weights and metadata.
+# name -> URL.
 MODELS = {
     "hand_landmarker.task": (
         "https://storage.googleapis.com/mediapipe-models/"
         "hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"
     ),
+    # Person cut-out for the Shadow Clone. The landscape variant (144x256 input)
+    # is made for 16:9 video and is faster than the square one.
+    "selfie_segmenter_landscape.tflite": (
+        "https://storage.googleapis.com/mediapipe-models/"
+        "image_segmenter/selfie_segmenter_landscape/float16/latest/selfie_segmenter_landscape.tflite"
+    ),
 }
+
+
+def _valid(path: Path) -> bool:
+    """A .task file is a zip bundle; a .tflite is a flatbuffer with a TFL3 tag."""
+    if path.suffix == ".task":
+        return zipfile.is_zipfile(path)
+    with open(path, "rb") as f:
+        head = f.read(8)
+    return len(head) == 8 and head[4:8] == b"TFL3"
 
 
 def download(name: str, url: str) -> None:
     dest = MODELS_DIR / name
-    if dest.exists() and zipfile.is_zipfile(dest):
+    if dest.exists() and _valid(dest):
         print(f"[ok]   {name} already present")
         return
 
@@ -41,7 +56,7 @@ def download(name: str, url: str) -> None:
                 shown = pct // 10
                 print(f"       {pct:3d}% of {total / 1e6:.1f} MB")
 
-    if not zipfile.is_zipfile(tmp):
+    if not _valid(tmp):
         tmp.unlink(missing_ok=True)
         sys.exit(f"[fail] {name}: download is not a valid .task bundle")
     tmp.replace(dest)

@@ -80,3 +80,61 @@ clip stays on my machine as inspiration and is never added to the repo.
 - Vertical (9:16) or landscape reel?
 - Clone option A, B or C? (B to start; C if it needs to look more real)
 - Shoot direction: at the camera (recommended, fills the screen) or sideways?
+
+---
+
+# Build plan (decided 2026-12-06, building now)
+
+Decisions made while you were away (each is a setting I can change):
+
+| Question | Decision | Why |
+|---|---|---|
+| Clone movement | **Mirror clone with a 0.25 s delay**: the clone is you reflected across a vertical line beside you | It faces you, and when you reach toward it, it reaches back, so your hands meet at the ball like in the reference. The delay makes it read as a second person, not a reflection. A `copy` mode (same orientation, no flip) is available too |
+| Orientation | **Landscape 16:9** by default; `--vertical` crops a 9:16 window that follows the action | The MacBook camera is landscape; vertical is offered as a crop for Reels/TikTok |
+| Shoot | **Thrust your palm at the camera** (hand suddenly gets bigger) → ball flies into the lens → whiteout | Matches the clip's ending and fills the screen |
+| Backups | **Space** advances to the next beat, **0** resets the scene | So filming never depends on gesture detection |
+| Recording | Saved **un-mirrored** (like iPhone selfie video), so text on clothes reads correctly | The preview stays mirrored so it feels natural |
+
+Style cues taken from the reference clip (nothing copied from it):
+pale blue wind ribbons spiralling into the palm while charging; a dense, scribbly
+ball; radial anime "focus lines" at full power; a radial white flash and a
+whiteout with blue streaks on impact.
+
+## Scene state machine (`powers/shadow_clone.py`)
+
+```
+IDLE --sign held 0.35 s / space--> SUMMON (smoke poof, clone fades in under it, 0.7 s)
+READY --open palm held 0.4 s / space--> CHARGING (2.4 s: wind ribbons, streams from clone's hands)
+CHARGING --done--> FULL (flash; focus lines; light shake)       palm gone > 0.5 s --> FIZZLE --> READY
+FULL --thrust / space--> SHOT (0.4 s: ball flies into the lens)  palm gone > 0.8 s --> FIZZLE --> READY
+SHOT --> IMPACT (whiteout + blue streaks, shockwaves, shake; clone poofs out) --> OUTRO --> IDLE
+READY --sign again--> clone poofs out --> IDLE          0 --> IDLE from anywhere
+```
+
+## New modules
+
+| File | What |
+|---|---|
+| `utils/segmentation.py` | `PersonSegmenter`: MediaPipe selfie segmenter (landscape model), mask cleanup, temporal smoothing |
+| `utils/clone.py` | `CloneCompositor`: delay buffer of frames, masks and hands; mirror placement; compositing with you in front |
+| `utils/smoke.py` | `SmokePoof`: soft white puff particles composited over the frame |
+| `utils/fx.py` | focus lines, whiteout + streaks, shockwave rings, screen shake, energy streams |
+| `utils/gestures.py` | `sword_pose`, `read_shadow_clone_sign` (two "sword" hands crossed into a +), `ThrustDetector` |
+| `powers/rasengan.py` | refactor: `RasenganFX` (the ball itself, reusable and scalable) + the existing Rasengan power on top |
+| `powers/shadow_clone.py` | `ShadowCloneRasengan`: the scene |
+| `tools/preview_scene.py` | renders the whole scene over real frames of you, with scripted hands → mp4 + contact sheet + timing |
+
+## Sign detection (`read_shadow_clone_sign`)
+
+- Two hands, each in "sword" pose: index + middle straight, ring + pinky curled (thumb ignored).
+- Finger directions roughly perpendicular (angle between them 55–125°).
+- The two finger pairs cross: the closest distance between them is under ~0.45 × hand size.
+- Held 0.35 s. Overlapping hands are where MediaPipe struggles most, so debug mode
+  shows each part of the check, and space always works as a backup.
+
+## Verification
+
+- Unit tests: sign / not-sign poses, thrust, reflection math, segmenter wrapper.
+- `tools/preview_scene.py` over real debug frames: look at every beat, time every frame (budget 33 ms).
+- An independent code review by a separate agent before calling it done.
+- Live camera test is yours: `python main.py --capture`, press 2.
