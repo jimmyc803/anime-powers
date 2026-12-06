@@ -25,14 +25,15 @@ Lifecycle, one `level` value per hand going 0 -> 1 -> 0:
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from functools import lru_cache
 
 import cv2
 import numpy as np
 
 from powers.base import Power
-from utils.gestures import HoldTrigger, PalmReading, read_palm
-from utils.glow import blit_additive, bloom, ease_out_back, ease_out_cubic, scale_color
+from utils.gestures import HoldTrigger, PalmReading, distance, hand_size, palm_center, read_palm
+from utils.glow import blit_additive, bloom, darken_under, ease_out_back, ease_out_cubic, scale_color
 from utils.smoothing import OneEuroFilter
 from utils.tracker import Hand
 
@@ -42,6 +43,8 @@ CHARGE_S = 0.7          # charge-up animation length
 FADE_S = 0.45           # fade-out length
 RADIUS_PER_HAND = 0.62  # ball radius as a fraction of hand size (wrist -> middle knuckle)
 SPIN = 11.0             # swirl speed, radians per second
+SHADOW = 0.45           # how much to dim the background under the ball (helps on bright walls)
+LABEL_STICKINESS = 0.97 # 0..1: how hard a tracked hand holds on to its Left/Right label
 
 # Colors as BGR (OpenCV order).
 STREAK = (255, 245, 215)  # near-white with a cyan tint
@@ -66,6 +69,12 @@ def _body_sprite(radius: int) -> np.ndarray:
     size = max(8, int(ref.shape[0] * radius / _REF_RADIUS) // 2 * 2)
     interp = cv2.INTER_AREA if radius < _REF_RADIUS else cv2.INTER_LINEAR
     return cv2.resize(ref, (size, size), interpolation=interp)
+
+
+@lru_cache(maxsize=96)
+def _body_shadow(radius: int) -> np.ndarray:
+    """Single-channel soft mask matching the body sprite, for darken_under()."""
+    return _body_sprite(radius).max(axis=2)
 
 
 @lru_cache(maxsize=1)
@@ -184,6 +193,7 @@ class _Orb:
         self.state = IDLE
         self.flash = 0.0
         self.particles = _Particles()
+        self.label_vote: float | None = None
 
         k = 14  # swirl streaks, each with its own fixed random shape
         self.streaks = {
@@ -203,6 +213,26 @@ class _Orb:
         ]
 
     # -- logic --------------------------------------------------------------
+    def vote_label(self, hand: Hand) -> str:
+        """The hand's Left/Right label, smoothed over time.
+
+        MediaPipe's label can flip for a frame or two on the same physical hand,
+        and the palm-facing test depends on it. A tracked hand doesn't change
+        which hand it is, so its label only changes after many frames agree.
+        """
+        signed = hand.score if hand.handedness == "Right" else -hand.score
+        if self.label_vote is None:
+            self.label_vote = signed
+        else:
+            self.label_vote = LABEL_STICKINESS * self.label_vote + (1 - LABEL_STICKINESS) * signed
+        return "Right" if self.label_vote >= 0 else "Left"
+
+    @property
+    def label(self) -> str:
+        if self.label_vote is None:
+            return "?"
+        return "Right" if self.label_vote >= 0 else "Left"
+
     def observe(self, reading: PalmReading | None, t: float) -> None:
         self.reading = reading
         self.trigger.update(reading is not None and reading.is_open, t)
@@ -287,8 +317,9 @@ class _Orb:
         # 1. Body
         if R >= 3 and intensity > 0:
             flicker = 0.94 + 0.06 * math.sin(t * 41) * math.sin(t * 17)
-            sprite = _body_sprite(max(4, int(round(R / 2)) * 2))
-            blit_additive(frame, sprite, (cx, cy), intensity * flicker + self.flash * 0.7)
+            radius = max(4, int(round(R / 2)) * 2)
+            darken_under(frame, _body_shadow(radius), (cx, cy), SHADOW * intensity)
+            blit_additive(frame, _body_sprite(radius), (cx, cy), intensity * flicker + self.flash * 0.7)
 
         # 2-4. Dynamic layer, sized to whatever reaches farthest out.
         shock_r = R * (1.0 + 1.8 * (1.0 - self.flash)) if self.flash > 0 else 0.0
@@ -342,7 +373,7 @@ class _Orb:
             return f"{label}: not seen  [{self.state}]"
         fingers = "".join(ch if rd.fingers[name] else "." for ch, name in
                           zip("TIMRP", ("thumb", "index", "middle", "ring", "pinky")))
-        return (f"{label}: fingers {fingers}  facing {rd.facing:+.2f}  "
+        return (f"{label}: fingers {fingers}  facing {rd.facing:+.2f}  depth {rd.curl_z:+.2f}  "
                 f"open {'YES' if rd.is_open else 'no '}  hold {self.trigger.progress:4.0%}  "
                 f"[{self.state}]")
 
@@ -364,7 +395,7 @@ class Rasengan(Power):
 
     def __init__(self, seed: int | None = None) -> None:
         self.rng = np.random.default_rng(seed)
-        self._orbs: dict[str, _Orb] = {}
+        self._orbs: list[_Orb] = []
         self._t: float | None = None
         _reference_sprite()  # build the ball image now, not on the first trigger
 
@@ -377,35 +408,43 @@ class Rasengan(Power):
         dt = 1 / 30 if self._t is None else min(0.1, max(1e-3, t - self._t))
         self._t = t
 
-        seen: set[str] = set()
+        # Match each hand to the orb nearest to it (tracking by position, not by
+        # MediaPipe's Left/Right label, which can flip from frame to frame).
+        unmatched = [o for o in self._orbs if o.center is not None]
         for hand in hands:
-            if hand.handedness in seen:  # rare mislabel: two "Right" hands. Keep the first.
-                continue
-            seen.add(hand.handedness)
-            orb = self._orbs.get(hand.handedness)
-            if orb is None:
-                orb = self._orbs[hand.handedness] = _Orb(self.rng)
-            orb.observe(read_palm(hand), t)
+            c, size = palm_center(hand), hand_size(hand)
+            best, best_d = None, max(1.5 * size, 80.0)
+            for orb in unmatched:
+                d = distance(orb.center, c)
+                if d < best_d:
+                    best, best_d = orb, d
+            if best is None:
+                best = _Orb(self.rng)
+                self._orbs.append(best)
+            else:
+                unmatched.remove(best)
+            label = best.vote_label(hand)
+            best.observe(read_palm(replace(hand, handedness=label)), t)
 
-        for label, orb in list(self._orbs.items()):
-            if label not in seen:
-                orb.observe(None, t)
+        for orb in unmatched:
+            orb.observe(None, t)
+        for orb in list(self._orbs):
             orb.step(t, dt)
             if orb.finished and t - orb.last_seen > 1.0:
-                del self._orbs[label]
+                self._orbs.remove(orb)
 
     def draw(self, frame: np.ndarray) -> None:
         if self._t is None:
             return
-        for orb in self._orbs.values():
+        for orb in self._orbs:
             orb.draw(frame, self._t)
 
     def debug_lines(self) -> list[str]:
         lines = [self.hint]
-        for label in sorted(self._orbs):
-            lines.append(self._orbs[label].debug_line(label))
+        for orb in sorted(self._orbs, key=lambda o: o.label):
+            lines.append(orb.debug_line(orb.label))
         return lines
 
     def draw_debug(self, frame: np.ndarray) -> None:
-        for orb in self._orbs.values():
+        for orb in self._orbs:
             orb.draw_debug(frame)

@@ -22,7 +22,7 @@ DEBUG_DIR = Path(__file__).resolve().parent.parent / "debug"
 
 class DebugCapture:
     def __init__(self, out_dir: Path = DEBUG_DIR, frame_every_s: float = 0.5,
-                 log_every_s: float = 0.1, keep_frames: int = 60, width: int = 960) -> None:
+                 log_every_s: float = 0.1, keep_frames: int = 600, width: int = 960) -> None:
         self.out_dir = Path(out_dir)
         self.frames_dir = self.out_dir / "frames"
         self.frame_every_s = frame_every_s
@@ -68,7 +68,8 @@ class DebugCapture:
             self._next_log = now + self.log_every_s
             self._log.write(json.dumps({
                 "t": round(t, 3), "wall": time.strftime("%H:%M:%S"), "fps": round(fps, 1),
-                "hands": [{"label": h.handedness, "score": round(h.score, 2)} for h in hands],
+                "hands": [{"label": h.handedness, "score": round(h.score, 2),
+                           "pts": np.round(h.points, 1).tolist()} for h in hands],
                 "power": lines,
             }) + "\n")
         if frame is not None and now >= self._next_frame:

@@ -67,6 +67,29 @@ def blit_additive(frame: np.ndarray, layer: np.ndarray, center: tuple[float, flo
     frame[fy0:fy1, fx0:fx1] = cv2.add(frame[fy0:fy1, fx0:fx1], crop)
 
 
+def darken_under(frame: np.ndarray, mask: np.ndarray, center: tuple[float, float], amount: float) -> None:
+    """Dim the frame under a soft mask (uint8, 255 = full), centered at `center`.
+
+    Additive glow can only brighten. On a white wall or shirt there's no room
+    left, so the effect washes out to white. A soft shadow underneath first
+    gives the color something darker to stand out against.
+    """
+    if amount <= 0.003:
+        return
+    mh, mw = mask.shape[:2]
+    fh, fw = frame.shape[:2]
+    x0 = int(round(center[0])) - mw // 2
+    y0 = int(round(center[1])) - mh // 2
+    fx0, fy0 = max(0, x0), max(0, y0)
+    fx1, fy1 = min(fw, x0 + mw), min(fh, y0 + mh)
+    if fx1 <= fx0 or fy1 <= fy0:
+        return
+    m = mask[fy0 - y0 : fy1 - y0, fx0 - x0 : fx1 - x0]
+    factor = cv2.convertScaleAbs(m, alpha=-min(amount, 1.0), beta=255)  # 255 - amount * mask
+    factor = cv2.merge([factor, factor, factor])
+    frame[fy0:fy1, fx0:fx1] = cv2.multiply(frame[fy0:fy1, fx0:fx1], factor, scale=1 / 255)
+
+
 # Easing curves: map a 0..1 progress value to a 0..1 (or slightly over) shape.
 def ease_out_cubic(x: float) -> float:
     x = min(max(x, 0.0), 1.0)

@@ -53,6 +53,7 @@ class HandTracker:
         num_hands: int = 2,
         detect_width: int = 640,
         swap_handedness: bool = False,
+        min_hand_size: float = 40.0,
     ) -> None:
         model_path = Path(model_path)
         if not model_path.exists():
@@ -64,8 +65,9 @@ class HandTracker:
             base_options=BaseOptions(model_asset_path=str(model_path)),
             running_mode=vision.RunningMode.VIDEO,
             num_hands=num_hands,
-            min_hand_detection_confidence=0.5,
-            min_hand_presence_confidence=0.5,
+            # 0.5 (the default) let phantom hands through, e.g. on a chin or a shirt fold.
+            min_hand_detection_confidence=0.65,
+            min_hand_presence_confidence=0.6,
             min_tracking_confidence=0.5,
         )
         self._landmarker = vision.HandLandmarker.create_from_options(options)
@@ -76,6 +78,8 @@ class HandTracker:
         # MediaPipe labels handedness assuming a mirrored (selfie) image, which is
         # what main.py feeds it. If labels ever come out reversed, flip this.
         self.swap_handedness = swap_handedness
+        # Wrist-to-middle-knuckle under this many pixels is almost always a false detection.
+        self.min_hand_size = min_hand_size
 
     def detect(self, frame_bgr: np.ndarray, timestamp_ms: int) -> list[Hand]:
         h, w = frame_bgr.shape[:2]
@@ -94,6 +98,8 @@ class HandTracker:
         hands: list[Hand] = []
         for landmarks, handedness in zip(result.hand_landmarks, result.handedness):
             pts = np.array([(lm.x * w, lm.y * h, lm.z * w) for lm in landmarks], dtype=np.float32)
+            if np.hypot(*(pts[9, :2] - pts[0, :2])) < self.min_hand_size:
+                continue
             label = handedness[0].category_name
             if self.swap_handedness:
                 label = "Left" if label == "Right" else "Right"

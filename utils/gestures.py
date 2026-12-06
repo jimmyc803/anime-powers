@@ -106,10 +106,27 @@ class PalmReading:
     fingers: dict[str, bool]  # index/middle/ring/pinky/thumb -> extended?
     facing: float             # palm_facing_score
     is_open: bool             # all four fingers extended and palm toward camera
+    curl_z: float = 0.0       # see fingertip_depth_score; candidate palm-vs-back cue
 
     @property
     def extended_count(self) -> int:
         return sum(self.fingers.values())
+
+
+def fingertip_depth_score(hand: Hand) -> float:
+    """How much closer to the camera the fingertips are than the knuckles, per hand size.
+
+    Fingers naturally curl toward the palm side. So with the palm toward the camera
+    the tips tend to be *closer* (positive score); showing the back of the hand they
+    tend to be farther (negative). MediaPipe's z is a rough estimate, so this needs
+    checking against real data before anything relies on it.
+    """
+    size = hand_size(hand)
+    if size < 1e-6:
+        return 0.0
+    tips = hand.points[[INDEX_TIP, MIDDLE_TIP, RING_TIP, PINKY_TIP], 2]
+    knuckles = hand.points[[INDEX_MCP, MIDDLE_MCP, RING_MCP, PINKY_MCP], 2]
+    return float((knuckles - tips).mean() / size)
 
 
 def read_palm(hand: Hand) -> PalmReading:
@@ -125,6 +142,7 @@ def read_palm(hand: Hand) -> PalmReading:
         fingers=fingers,
         facing=facing,
         is_open=four_out and facing > FACING_THRESHOLD,
+        curl_z=fingertip_depth_score(hand),
     )
 
 
