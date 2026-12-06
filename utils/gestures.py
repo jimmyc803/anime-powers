@@ -63,6 +63,17 @@ def hand_size(hand: Hand) -> float:
     return landmark_distance(hand, WRIST, MIDDLE_MCP)
 
 
+HOLD_LIFT = 0.18  # how far toward the knuckles a held ball sits, in hand sizes
+
+
+def hold_point(hand: Hand) -> np.ndarray:
+    """Where a ball held in this hand should sit: the palm center moved a little
+    toward the knuckles (along wrist -> middle knuckle). The plain palm center
+    drifts toward the wrist when the hand tilts back, which reads as "low"."""
+    lift = hand.points[MIDDLE_MCP, :2] - hand.points[WRIST, :2]
+    return palm_center(hand) + HOLD_LIFT * lift
+
+
 def palm_center(hand: Hand) -> np.ndarray:
     """Average of the wrist and the four knuckles: the middle of the palm."""
     return hand.points[PALM_POINTS, :2].mean(axis=0)
@@ -108,6 +119,8 @@ class PalmReading:
     facing: float             # palm_facing_score
     is_open: bool             # all four fingers extended and palm toward camera
     curl_z: float = 0.0       # see fingertip_depth_score; candidate palm-vs-back cue
+    hold_point: np.ndarray | None = None  # where a held ball sits: palm center, nudged toward the knuckles
+    points: np.ndarray | None = None      # the hand's 21 landmarks (pixels), for finger occlusion
 
     @property
     def extended_count(self) -> int:
@@ -144,6 +157,8 @@ def read_palm(hand: Hand) -> PalmReading:
         facing=facing,
         is_open=four_out and facing > FACING_THRESHOLD,
         curl_z=fingertip_depth_score(hand),
+        hold_point=hold_point(hand),
+        points=hand.points,
     )
 
 

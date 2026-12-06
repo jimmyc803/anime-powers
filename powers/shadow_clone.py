@@ -27,6 +27,7 @@ from utils.clone import CloneCompositor
 from utils.gestures import HoldTrigger, ThrustDetector, distance, read_palm, read_shadow_clone_sign
 from utils.glow import blit_additive, ease_out_cubic
 from utils.smoke import SmokePoof
+from utils.occlusion import grab_fingers, restore_fingers
 from utils.smoothing import OneEuroFilter
 from utils.tracker import Hand
 
@@ -89,6 +90,7 @@ class ShadowCloneRasengan(Power):
         self.sign = read_shadow_clone_sign([])
         self.mask: np.ndarray | None = None
         self.palm = None            # (center, size) of the hand holding the ball, raw
+        self.palm_points = None     # its landmarks, to keep the fingers in front of the ball
         self.palm_seen_t = -1e9
         self.ball_center: np.ndarray | None = None
         self.ball_size = 0.0
@@ -226,6 +228,7 @@ class ShadowCloneRasengan(Power):
                 candidates.append(r)
         if not candidates:
             self.palm = None
+            self.palm_points = None
             return
         prev = self.palm
         r = None
@@ -248,8 +251,8 @@ class ShadowCloneRasengan(Power):
             self.pos_filter.reset()
             self.size_filter.reset()
         self.palm_seen_t = t
-        # Float the ball a little above the palm's center.
-        target = np.array([r.center[0], r.center[1] - 0.15 * r.size])
+        self.palm_points = r.points
+        target = r.hold_point if r.hold_point is not None else r.center
         self.ball_center = self.pos_filter(target, t)
         self.ball_size = self.size_filter(r.size, t)
 
@@ -321,6 +324,10 @@ class ShadowCloneRasengan(Power):
         if self.visibility > 0 and self.mask is not None:
             self.clone.compose(frame, self.mask, t, self.visibility)
 
+        # Fingers go back on top of the streams and ball at the end of step 3.
+        holding = s in (CHARGING, FULL, FIZZLE) and self.palm_points is not None
+        grab = grab_fingers(frame, self.palm_points, self.ball_size) if holding else None
+
         # 2. Energy streaming from the clone's hands into the ball.
         if s in (CHARGING, FULL) and self.ball_center is not None:
             strength = ease_out_cubic(min(1.0, self.ball.level * 1.6)) * (0.8 if s == FULL else 1.0)
@@ -332,6 +339,7 @@ class ShadowCloneRasengan(Power):
         # 3. The ball in your palm.
         if s in (CHARGING, FULL, FIZZLE, READY) and self.ball_center is not None:
             self.ball.draw(frame, self.ball_center, self.ball_size * BALL_PER_HAND, t)
+        restore_fingers(frame, grab, self.palm_points, self.ball_size)
 
         # 4. Smoke around the clone (behind you, like the clone), plus a flash inside it.
         self.smoke.draw(frame, behind=self.mask)

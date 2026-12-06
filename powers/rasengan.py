@@ -34,6 +34,7 @@ import numpy as np
 from powers.base import Power
 from utils.gestures import HoldTrigger, PalmReading, distance, hand_size, palm_center, read_palm
 from utils.glow import blit_additive, bloom, darken_under, ease_out_back, ease_out_cubic, scale_color
+from utils.occlusion import grab_fingers, restore_fingers
 from utils.smoothing import OneEuroFilter
 from utils.tracker import Hand
 
@@ -438,7 +439,7 @@ class _Orb:
         if t - self.last_seen > 0.4:  # hand came back after a gap: don't glide from the old spot
             self.pos_filter.reset()
             self.size_filter.reset()
-        self.center = self.pos_filter(reading.center, t)
+        self.center = self.pos_filter(reading.hold_point if reading.hold_point is not None else reading.center, t)
         self.size = self.size_filter(reading.size, t)
         self.last_seen = t
 
@@ -451,7 +452,11 @@ class _Orb:
         return self.fx.finished and self.trigger.progress == 0
 
     def draw(self, frame: np.ndarray, t: float) -> None:
+        # Fingers in front of the ball (only while the hand is actually seen).
+        points = self.reading.points if self.reading is not None else None
+        grab = grab_fingers(frame, points, self.size) if self.fx.level > 0 else None
         self.fx.draw(frame, self.center, self.size * RADIUS_PER_HAND, t)
+        restore_fingers(frame, grab, points, self.size)
 
     def debug_line(self, label: str) -> str:
         rd = self.reading
