@@ -10,6 +10,7 @@ no images, clips, logos or sounds from any show.
 | Power | Trigger |
 |---|---|
 | **1 Rasengan** | Open palm toward the camera, hold ~0.5 s. Close your hand to release. Works with both hands. |
+| **2 Shadow Clone Rasengan** | Shadow Clone seal → a clone of you appears → it helps you charge a big Rasengan → thrust your palm at the camera to fire. [How to perform it](#shadow-clone-rasengan) |
 
 ## Setup (one command)
 
@@ -19,8 +20,10 @@ Needs Python 3.11 or 3.12 (MediaPipe has no wheels for older versions) and a web
 ./setup.sh
 ```
 
-This creates `.venv`, installs the requirements and downloads the hand-tracking
-model (`models/hand_landmarker.task`, ~8 MB).
+This creates `.venv`, installs the requirements and downloads the models:
+hand tracking (`models/hand_landmarker.task`, ~8 MB) and person cut-out for the
+Shadow Clone (`models/selfie_segmenter_landscape.tflite`, ~250 KB).
+Already set up before the Shadow Clone existed? Run `python scripts/download_models.py`.
 
 <details><summary>Windows, or doing it by hand</summary>
 
@@ -47,10 +50,63 @@ click "Don't Allow" (or nothing shows up), see Troubleshooting.
 | `1`-`9` | Switch power (live) |
 | `d` | Debug overlay: the 21 hand landmarks MediaPipe sees, finger states, hold progress, fps |
 | `r` | Start/stop recording to `recordings/anime-powers_<date>_<time>.mp4` |
+| `c` | Debug capture: saves frames (with the debug overlay) and a log of what the tracker sees to `debug/` |
+| `space` | Shadow Clone Rasengan: do the next beat now (backup for any gesture) |
+| `0` | Shadow Clone Rasengan: reset the scene |
 | `q` / `Esc` | Quit |
 
-Recordings contain the effect only. The menu and debug overlay are drawn after
-the frame is saved, so clips are ready to drop into an editor.
+Recordings contain the effect only. The menu, prompt and debug overlay are drawn
+after the frame is saved, so clips are ready to drop into an editor. The preview
+is mirrored (it feels natural), but recordings are saved in **true orientation**,
+like a phone's selfie video, so text on clothes reads correctly. Use
+`--record-mirrored` to save them mirrored instead.
+
+Useful options: `--power 2` (start on a power), `--clone-mode copy` (see below),
+`--capture` (start with debug capture on), `--camera 1`.
+
+## Shadow Clone Rasengan
+
+The reel-01 scene, all in one take:
+
+1. **Make the Shadow Clone seal**: both hands with index + middle fingers
+   straight (ring and pinky curled), one pair vertical, the other horizontal,
+   crossed into a **+** in front of your chest. Hold it for a moment.
+2. **Your clone pops out of a smoke cloud** next to you, on the side with more
+   room. Leave space on one side of the frame.
+3. **Hold your open palm out toward your clone.** After ~0.4 s it starts
+   charging: wind spirals in, energy streams from the clone's hands into the
+   ball, and the ball grows over ~2.4 s until it flashes to full power.
+4. **Thrust your palm straight at the camera** to fire. The ball flies into the
+   lens, the screen whites out, a shockwave rolls through, and the clone
+   vanishes in smoke.
+
+`space` does the next beat at any point, so a take never depends on a gesture
+being recognised. `0` resets. Making the seal again while the clone is standing
+there dismisses it. If your palm disappears for more than ~0.6 s while charging,
+the ball fizzles and you can start again.
+
+**How the clone works.** It's you, from a quarter of a second ago. MediaPipe's
+selfie segmenter cuts you out of each frame (`utils/segmentation.py`), and the
+clone is that cut-out from a short frame history, pasted beside you
+(`utils/clone.py`). By default it's **mirrored** across a line next to you, so
+it faces you, and when you reach toward it, it reaches back: your hands meet
+at the ball. The real you is always drawn in front of the clone and its smoke.
+`--clone-mode copy` slides the clone sideways without mirroring instead.
+
+**Filming tips**
+
+- Stand so there's an empty strip of wall on one side; the clone goes there.
+- Even, front lighting and a plain background give the cleanest clone edges.
+  Avoid a bright window behind you.
+- Plain clothes look best: in mirror mode text on your shirt is reversed on
+  one of you (the mirror), and logos make that obvious.
+- If the seal doesn't register, press `d`: the bottom panel shows
+  `sign: sword YY angle 90 gap 0.10`. Both hands need `Y` (index + middle out,
+  ring + pinky curled), the angle needs to be 55–125°, and the gap small.
+  Crossed hands are where hand tracking struggles most, so space is always
+  there as a backup.
+- Recording is landscape 16:9. For a vertical Reel/TikTok, crop to 9:16 in
+  your editor; the action stays in the middle third of the frame.
 
 ## How it works
 
@@ -85,7 +141,13 @@ webcam frame -> mirror -> HandLandmarker (21 points per hand)
 main.py                 webcam loop, menu, keys
 powers/__init__.py      POWERS registry (menu order = number keys)
 powers/base.py          Power base class
-powers/rasengan.py      Rasengan
+powers/rasengan.py      Rasengan power + RasenganFX (the ball itself, reusable)
+powers/shadow_clone.py  Shadow Clone Rasengan scene (state machine + timings)
+utils/segmentation.py   person cut-out (MediaPipe selfie segmenter)
+utils/clone.py          the clone: frame history, mirror placement, compositing
+utils/smoke.py          smoke poof
+utils/fx.py             focus lines, whiteout, streaks, shockwave, shake, energy streams
+utils/capture.py        debug capture (c key)
 utils/tracker.py        HandLandmarker wrapper, Hand dataclass
 utils/gestures.py       landmark indices, open palm, palm facing, HoldTrigger
 utils/smoothing.py      One Euro filter, EMA
@@ -94,6 +156,7 @@ utils/hud.py            menu, debug overlay, recording indicator
 utils/recorder.py       mp4 writer that keeps real-time speed
 utils/synthetic.py      fake hand poses for tests and previews
 tools/preview_power.py  render a power with fake hands: PNGs, mp4, timing
+tools/preview_scene.py  render the Shadow Clone scene over a clip/photo of you
 scripts/download_models.py
 tests/                  pytest
 ```
@@ -111,6 +174,19 @@ hands, so you can tune visuals and check speed. Rasengan's update+draw costs
 ~1–2 ms per frame on average and under 5 ms at the 95th percentile, even with
 the hand close to the camera.
 
+The Shadow Clone scene needs a real person to clone, so its preview takes a
+clip or photo of you (record one with `r`):
+
+```bash
+python tools/preview_scene.py --background recordings/<clip>.mp4 --video
+```
+
+It scripts the seal, the palm and the thrust, and writes
+`previews/scene_sheet.png`, `previews/scene.mp4` and per-state timing. Measured
+on an M-series MacBook: 4–11 ms per frame for most beats, ~23 ms (95th
+percentile) during the shot, on top of ~5–10 ms of hand tracking. All timings
+live in `TIMING` at the top of `powers/shadow_clone.py`.
+
 ## Adding a new power
 
 A power is one file with one class. The whole contract:
@@ -124,7 +200,14 @@ class Power:
     def reset(self): ...                          # optional
     def debug_lines(self): ...                    # optional: text for the d overlay
     def draw_debug(self, frame): ...              # optional: extra debug drawing
+    def on_key(self, key): ...                    # optional: keys main.py doesn't use; return True if handled
+    def prompt(self): ...                         # optional: "what to do next" text (shown, not recorded)
+    def close(self): ...                          # optional: release models when switching away
 ```
+
+For a bigger, multi-step power, `powers/shadow_clone.py` is the model to copy:
+a state machine with all timings in one `TIMING` dict, `RasenganFX` reused for
+the ball, and the shared effects in `utils/fx.py` and `utils/smoke.py`.
 
 `hands` is a list of 0–2 `Hand` objects. `hand.points` is a `(21, 3)` array of
 pixel coordinates (index with the names in `utils/gestures.py`, e.g.
