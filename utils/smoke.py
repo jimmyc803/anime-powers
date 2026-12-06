@@ -51,9 +51,11 @@ class SmokePoof:
     def active(self) -> bool:
         return len(self.p) > 0
 
-    def burst(self, box: tuple[int, int, int, int], count: int = 38, power: float = 1.0) -> None:
+    def burst(self, box: tuple[int, int, int, int], count: int = 38, power: float = 1.0,
+              shy_dir: int = 0) -> None:
         """Fill the box (x0, y0, x1, y1), e.g. where the clone stands, with a cloud
-        that bursts outward."""
+        that bursts outward. `shy_dir` (+1 = right, -1 = left, 0 = none) is a side
+        the cloud should mostly avoid drifting toward (e.g. where you are)."""
         x0, y0, x1, y1 = box
         w, h = max(20, x1 - x0), max(20, y1 - y0)
         cx, cy = (x0 + x1) / 2, y0 + 0.5 * h
@@ -66,6 +68,9 @@ class SmokePoof:
         speed = rng.uniform(60, 240, count) * power
         out = np.stack([x - cx, y - cy], axis=1)
         out /= np.maximum(1e-3, np.linalg.norm(out, axis=1, keepdims=True))
+        if shy_dir:
+            toward = out[:, 0] * shy_dir > 0
+            out[toward, 0] *= 0.25  # drift that way only a little
         life = rng.uniform(0.75, 1.25, count)
         new = np.stack([
             x, y, r0, rng.uniform(0.7, 1.2, count),
@@ -89,7 +94,9 @@ class SmokePoof:
     def clear(self) -> None:
         self.p = self.p[:0]
 
-    def draw(self, frame: np.ndarray, scale: float = 0.35) -> None:
+    def draw(self, frame: np.ndarray, scale: float = 0.35, behind: np.ndarray | None = None) -> None:
+        """`behind`: optional float mask (1 = something in front of the smoke, e.g.
+        the live person), so the cloud is hidden where that mask is."""
         if not len(self.p):
             return
         fh, fw = frame.shape[:2]
@@ -129,6 +136,8 @@ class SmokePoof:
         shade = acc_s / np.maximum(acc_w, 1e-4)  # alpha-weighted average shade
         size = (bx1 - bx0, by1 - by0)
         A = cv2.resize(acc_a, size, interpolation=cv2.INTER_LINEAR)
+        if behind is not None:
+            A = A * (1.0 - behind[by0:by1, bx0:bx1])
         S = cv2.resize(np.clip(shade, 0.6, 1.0), size, interpolation=cv2.INTER_LINEAR)
         # Smoke color image, then OpenCV's per-pixel blend (much faster than numpy here).
         smoke = cv2.merge([cv2.convertScaleAbs(S, alpha=float(c)) for c in self.color])

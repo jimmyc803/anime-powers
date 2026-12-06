@@ -49,6 +49,17 @@ class Power(ABC):
     def draw_debug(self, frame: np.ndarray) -> None:
         """Optional extra debug drawing (e.g. trigger progress)."""
 
+    def on_key(self, key: int) -> bool:
+        """Handle a key main.py doesn't use (e.g. space, 0). Return True if used."""
+        return False
+
+    def prompt(self) -> str | None:
+        """A short instruction shown on screen (not recorded), e.g. what to do next."""
+        return None
+
+    def close(self) -> None:
+        """Release models or other resources. Called when switching away or quitting."""
+
     @staticmethod
     def now(t: float | None) -> float:
         return time.monotonic() if t is None else t

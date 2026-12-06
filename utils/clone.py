@@ -30,7 +30,7 @@ from utils.tracker import Hand
 class _Snapshot:
     t: float
     frame: np.ndarray
-    mask: np.ndarray
+    mask: np.ndarray  # uint8, 255 = person
     hands: list[Hand]
 
 
@@ -49,7 +49,8 @@ class CloneCompositor:
 
     # -- history --------------------------------------------------------------
     def push(self, t: float, frame: np.ndarray, mask: np.ndarray, hands: list[Hand]) -> None:
-        self._history.append(_Snapshot(t, frame.copy(), mask.copy(), [Hand(h.points.copy(), h.handedness, h.score) for h in hands]))
+        mask8 = (np.clip(mask, 0, 1) * 255).astype(np.uint8)
+        self._history.append(_Snapshot(t, frame.copy(), mask8, [Hand(h.points.copy(), h.handedness, h.score) for h in hands]))
 
     def _delayed(self, t: float) -> _Snapshot | None:
         if not self._history:
@@ -127,7 +128,7 @@ class CloneCompositor:
         if snap is None:
             return
         h, w = frame.shape[:2]
-        cmask = cv2.warpAffine(snap.mask, self.matrix, (w, h), flags=cv2.INTER_LINEAR, borderValue=0)
+        cmask = cv2.warpAffine(snap.mask, self.matrix, (w, h), flags=cv2.INTER_LINEAR, borderValue=0).astype(np.float32) / 255.0
         alpha = cmask * (1.0 - live_mask)
         if visibility < 0.999:
             alpha *= visibility

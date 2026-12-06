@@ -86,7 +86,7 @@ def impact_streaks(frame: np.ndarray, t: float, strength: float, rng_seed: int =
     if strength <= 0.01:
         return
     h, w = frame.shape[:2]
-    s = 0.5
+    s = 0.35
     lw, lh = int(w * s), int(h * s)
     layer = np.zeros((lh, lw, 3), np.uint8)
     rng = np.random.default_rng(rng_seed)
@@ -97,7 +97,7 @@ def impact_streaks(frame: np.ndarray, t: float, strength: float, rng_seed: int =
     offs = rng.uniform(-0.6, 0.6, count) * diag
     speeds = rng.uniform(1.5, 3.5, count) * diag
     lengths = rng.uniform(0.25, 0.7, count) * diag
-    widths = rng.integers(2, 9, count)
+    widths = rng.integers(1, 6, count)
     bright = rng.uniform(0.4, 1.0, count)
     phase = rng.uniform(0, 1, count)
     for o, sp, ln, wd, br, ph in zip(offs, speeds, lengths, widths, bright, phase):
@@ -107,24 +107,27 @@ def impact_streaks(frame: np.ndarray, t: float, strength: float, rng_seed: int =
         p0 = (int((cx - dx * ln / 2) * 16), int((cy - dy * ln / 2) * 16))
         p1 = (int((cx + dx * ln / 2) * 16), int((cy + dy * ln / 2) * 16))
         cv2.line(layer, p0, p1, scale_color(PALE_BLUE, br * strength), int(wd), cv2.LINE_AA, 4)
-    layer = bloom(layer, sigma=6, strength=1.2)
+    layer = bloom(layer, sigma=4, strength=1.2)
     layer = cv2.resize(layer, (w, h), interpolation=cv2.INTER_LINEAR)
     cv2.add(frame, layer, dst=frame)
 
 
-def shockwave(frame: np.ndarray, center, radius: float, strength: float, thickness: float = 14.0) -> None:
-    """A glowing ring (additive), drawn at half resolution over the whole frame."""
-    if strength <= 0.01 or radius <= 1:
+def shockwave(frame: np.ndarray, center, rings: list[tuple[float, float, float]]) -> None:
+    """Glowing rings (additive). `rings` is a list of (radius, strength, thickness).
+    Drawn together on one quarter-resolution layer: they're soft glows anyway."""
+    rings = [r for r in rings if r[1] > 0.01 and r[0] > 1]
+    if not rings:
         return
     h, w = frame.shape[:2]
-    s = 0.5
+    s = 0.25
     layer = np.zeros((int(h * s), int(w * s), 3), np.uint8)
     c = (int(center[0] * s * 16), int(center[1] * s * 16))
-    cv2.circle(layer, c, int(radius * s * 16), scale_color(PALE_BLUE, strength),
-               max(1, int(thickness * s)), cv2.LINE_AA, 4)
-    cv2.circle(layer, c, int(radius * s * 0.93 * 16), scale_color(WHITE, strength * 0.8),
-               max(1, int(thickness * s * 0.4)), cv2.LINE_AA, 4)
-    layer = bloom(layer, sigma=8, strength=1.3)
+    for radius, strength, thickness in rings:
+        cv2.circle(layer, c, int(radius * s * 16), scale_color(PALE_BLUE, strength),
+                   max(1, int(thickness * s)), cv2.LINE_AA, 4)
+        cv2.circle(layer, c, int(radius * s * 0.93 * 16), scale_color(WHITE, strength * 0.8),
+                   max(1, int(thickness * s * 0.4)), cv2.LINE_AA, 4)
+    layer = bloom(layer, sigma=4, strength=1.3)
     cv2.add(frame, cv2.resize(layer, (w, h), interpolation=cv2.INTER_LINEAR), dst=frame)
 
 

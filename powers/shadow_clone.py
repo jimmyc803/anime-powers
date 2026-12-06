@@ -1,0 +1,433 @@
+"""Shadow Clone Rasengan: the reel-01 scene.
+
+Make the Shadow Clone seal -> a clone of you pops out of a smoke cloud beside you
+-> hold your palm out toward it and it helps you charge a big Rasengan -> thrust
+your palm at the camera to fire it -> whiteout, shockwave, the clone vanishes.
+
+Keys (handled here): space = do the next beat now (backup for any gesture),
+0 = reset the scene.
+
+The scene is a state machine. Each state lasts a fixed time or waits for a
+gesture; `self.state` and `self.state_t` (seconds since it started) drive
+every effect, so timings are easy to tune in one place (TIMING below).
+"""
+
+from __future__ import annotations
+
+import math
+
+import cv2
+import numpy as np
+
+from powers.base import Power
+from powers.rasengan import ACTIVE as BALL_ACTIVE
+from powers.rasengan import RasenganFX
+from utils import fx
+from utils.clone import CloneCompositor
+from utils.gestures import HoldTrigger, ThrustDetector, distance, read_palm, read_shadow_clone_sign
+from utils.glow import blit_additive, ease_in_out_sine, ease_out_cubic
+from utils.smoke import SmokePoof
+from utils.smoothing import OneEuroFilter
+from utils.tracker import Hand
+
+IDLE, SUMMON, READY, CHARGING, FULL, FIZZLE, SHOT, IMPACT, DISMISS = (
+    "idle", "summon", "ready", "charging", "full", "fizzle", "shot", "impact", "dismiss")
+
+TIMING = {
+    "sign_hold": 0.35,     # seal held this long to summon
+    "summon": 0.75,        # smoke + clone appearing
+    "clone_in": (0.12, 0.42),  # clone fades in between these times (under the smoke)
+    "palm_hold": 0.4,      # open palm held this long to start charging
+    "charge": 2.4,         # charge-up length
+    "palm_lost_charge": 0.6,  # palm missing this long while charging -> fizzle
+    "palm_lost_full": 0.9,
+    "shot": 0.42,          # ball flying into the lens
+    "impact": 1.5,         # whiteout + shockwave, clone poofs out during it
+    "clone_out_at": 0.55,  # when (into the impact) the clone vanishes
+    "dismiss": 0.9,
+}
+BALL_PER_HAND = 0.85       # big Rasengan radius as a fraction of hand size (solo is 0.62)
+
+
+def _smoothstep(a: float, b: float, x: float) -> float:
+    if b <= a:
+        return 1.0 if x >= b else 0.0
+    u = min(max((x - a) / (b - a), 0.0), 1.0)
+    return u * u * (3 - 2 * u)
+
+
+class ShadowCloneRasengan(Power):
+    name = "Shadow Clone Rasengan"
+    hint = "Shadow Clone: cross index+middle fingers into a + (space = next beat, 0 = reset)"
+
+    def __init__(self, seed: int | None = None, clone_mode: str = "mirror", segmenter=None) -> None:
+        self.rng = np.random.default_rng(seed)
+        self._segmenter = segmenter  # injectable for tests/previews; created lazily otherwise
+        self.clone = CloneCompositor(delay_s=0.25, mode=clone_mode)
+        self.smoke = SmokePoof(self.rng)
+        self.ball = RasenganFX(self.rng, streaks=42, ribbons=6, charge_s=TIMING["charge"], fade_s=0.5, thin=True)
+        self.sign_trigger = HoldTrigger(hold_s=TIMING["sign_hold"], release_s=0.2, grace_s=0.12)
+        self.palm_trigger = HoldTrigger(hold_s=TIMING["palm_hold"], release_s=0.25, grace_s=0.12)
+        self.thrust = ThrustDetector(window_s=0.3, growth=1.3)
+        self.pos_filter = OneEuroFilter(min_cutoff=1.5, beta=0.02)
+        self.size_filter = OneEuroFilter(min_cutoff=0.8, beta=0.004)
+        self.reset()
+
+    # -- lifecycle ------------------------------------------------------------
+    def reset(self) -> None:
+        self.state = IDLE
+        self.state_t = 0.0
+        self._t: float | None = None
+        self._advance = False
+        self._sign_was_active = False
+        self._clone_poofed = False
+        self.sign = read_shadow_clone_sign([])
+        self.mask: np.ndarray | None = None
+        self.palm = None            # (center, size) of the hand holding the ball, raw
+        self.palm_seen_t = -1e9
+        self.ball_center: np.ndarray | None = None
+        self.ball_size = 0.0
+        self.visibility = 0.0       # clone opacity 0..1
+        self.flash = 0.0
+        self.flash_at: tuple[float, float] | None = None
+        self.shot_from: tuple[np.ndarray, float] | None = None
+        self.impact_center = None
+        self.shake_amp = 0.0
+        self.frame_size: tuple[int, int] | None = None
+        self.clone.clear()
+        self.smoke.clear()
+        self.ball.kill()
+        self.sign_trigger.reset()
+        self.palm_trigger.reset()
+        self.thrust.reset()
+        self.pos_filter.reset()
+        self.size_filter.reset()
+
+    def close(self) -> None:
+        if self._segmenter is not None and hasattr(self._segmenter, "close"):
+            self._segmenter.close()
+            self._segmenter = None
+
+    @property
+    def segmenter(self):
+        if self._segmenter is None:
+            from utils.segmentation import PersonSegmenter
+            self._segmenter = PersonSegmenter()
+        return self._segmenter
+
+    def on_key(self, key: int) -> bool:
+        if key == ord(" "):
+            self._advance = True
+            return True
+        if key == ord("0"):
+            self.reset()
+            return True
+        return False
+
+    def _go(self, state: str) -> None:
+        self.state = state
+        self.state_t = 0.0
+
+    # -- per-frame logic ------------------------------------------------------
+    def update(self, hands: list[Hand], frame: np.ndarray, t: float | None = None) -> None:
+        t = self.now(t)
+        dt = 1 / 30 if self._t is None else min(0.1, max(1e-3, t - self._t))
+        self._t = t
+        self.state_t += dt
+        h, w = frame.shape[:2]
+        self.frame_size = (w, h)
+        advance, self._advance = self._advance, False
+
+        # The person mask and a history of frames are needed for the clone, which
+        # appears ~0.25 s "late", so keep them running in every state.
+        self.mask = self.segmenter.segment(frame, int(t * 1000))
+        self.clone.push(t, frame, self.mask, hands)
+
+        self.sign = read_shadow_clone_sign(hands)
+        sign_on = self.sign_trigger.update(self.sign.is_sign, t)
+        sign_fired = sign_on and not self._sign_was_active  # rising edge only
+        self._sign_was_active = sign_on
+
+        self._track_palm(hands, t)
+        palm_ready = self.palm_trigger.update(self.palm is not None, t)
+        thrust = self.thrust.update(self.palm[1] if self.palm is not None else None, t)
+
+        s = self.state
+        if s == IDLE:
+            if (sign_fired or advance) and self.clone.place(self.mask):
+                self._start_summon()
+        elif s == SUMMON:
+            if self.state_t >= TIMING["summon"]:
+                self._go(READY)
+        elif s == READY:
+            if sign_fired:
+                self._start_dismiss()
+            elif palm_ready or advance:
+                if self.palm is None:  # space with no palm: charge where the clone's hands meet yours
+                    self._fallback_palm()
+                self._go(CHARGING)
+        elif s == CHARGING:
+            if self.ball.state == BALL_ACTIVE:
+                self._go(FULL)
+                self.shake_amp = 2.0
+            elif advance:  # space while charging: skip to full power
+                self.ball.level = 0.999
+                self.palm_seen_t = t
+            elif t - self.palm_seen_t > TIMING["palm_lost_charge"]:
+                self._go(FIZZLE)
+        elif s == FULL:
+            if thrust or advance:
+                self._start_shot()
+            elif t - self.palm_seen_t > TIMING["palm_lost_full"]:
+                self._go(FIZZLE)
+        elif s == FIZZLE:
+            if self.ball.finished:
+                self._go(READY)
+        elif s == SHOT:
+            if self.state_t >= TIMING["shot"]:
+                self._start_impact()
+        elif s == IMPACT:
+            if self.state_t >= TIMING["clone_out_at"] and not self._clone_poofed and self.clone.bbox:
+                self.smoke.burst(self.clone.bbox, count=30, power=0.8, shy_dir=-self.clone.side)
+                self._clone_poofed = True
+            if self.state_t >= TIMING["impact"]:
+                self._finish()
+        elif s == DISMISS:
+            if self.state_t >= TIMING["dismiss"]:
+                self._finish()
+
+        # Ball: charging while CHARGING/FULL, fading otherwise (it's drawn by the
+        # shot code once thrown).
+        if self.state not in (SHOT, IMPACT):
+            self.ball.step(t, dt, self.state in (CHARGING, FULL))
+        self._update_visibility()
+        self.smoke.step(dt)
+        self.flash = max(0.0, self.flash - dt / 0.18)
+        self.shake_amp *= math.exp(-dt * (5.0 if self.state == IMPACT else 1.0))
+        if self.state == FULL:
+            self.shake_amp = max(self.shake_amp, 1.6)
+
+    def _track_palm(self, hands: list[Hand], t: float) -> None:
+        """Pick the open hand nearest the clone (where the ball is held)."""
+        best = None
+        for hand in hands:
+            r = read_palm(hand)
+            if not all(r.fingers[f] for f in ("index", "middle", "ring", "pinky")):
+                continue
+            # Nearest to the mirror line if the clone is placed, else the biggest hand.
+            if self.clone.mirror_x is not None:
+                score = -abs(r.center[0] - self.clone.mirror_x)
+            elif self.clone.placed and self.clone.bbox:
+                score = -abs(r.center[0] - (self.clone.bbox[0] + self.clone.bbox[2]) / 2)
+            else:
+                score = r.size
+            if best is None or score > best[0]:
+                best = (score, r)
+        if best is None:
+            self.palm = None
+            return
+        r = best[1]
+        self.palm = (r.center, r.size)
+        if t - self.palm_seen_t > 0.4:
+            self.pos_filter.reset()
+            self.size_filter.reset()
+        self.palm_seen_t = t
+        # Float the ball a little above the palm's center.
+        target = np.array([r.center[0], r.center[1] - 0.15 * r.size])
+        self.ball_center = self.pos_filter(target, t)
+        self.ball_size = self.size_filter(r.size, t)
+
+    def _fallback_palm(self) -> None:
+        w, h = self.frame_size
+        x = self.clone.mirror_x if self.clone.mirror_x is not None else w / 2
+        self.ball_center = np.array([x, h * 0.62])
+        self.ball_size = max(self.ball_size, h * 0.16)
+        self.palm_seen_t = self._t or 0.0
+
+    # -- transitions ----------------------------------------------------------
+    def _start_summon(self) -> None:
+        self._go(SUMMON)
+        box = self.clone.clone_extent_box(self.mask)
+        if box:
+            self.smoke.burst(box, count=40, power=1.0, shy_dir=-self.clone.side)
+            self.flash = 1.0
+            self.flash_at = ((box[0] + box[2]) / 2, box[1] + 0.45 * (box[3] - box[1]))
+
+    def _start_dismiss(self) -> None:
+        self._go(DISMISS)
+        if self.clone.bbox:
+            self.smoke.burst(self.clone.bbox, count=32, power=0.85, shy_dir=-self.clone.side)
+
+    def _start_shot(self) -> None:
+        self._go(SHOT)
+        self.shot_from = (self.ball_center.copy(), self.ball_size * BALL_PER_HAND)
+        self.ball.kill()
+
+    def _start_impact(self) -> None:
+        self._go(IMPACT)
+        self._clone_poofed = False
+        w, h = self.frame_size
+        self.impact_center = (w * 0.5, h * 0.5)
+        self.shake_amp = 26.0
+
+    def _finish(self) -> None:
+        self.clone.clear()
+        self.visibility = 0.0
+        self._go(IDLE)
+
+    def _update_visibility(self) -> None:
+        s, st = self.state, self.state_t
+        if s == SUMMON:
+            a, b = TIMING["clone_in"]
+            self.visibility = _smoothstep(a, b, st)
+        elif s in (READY, CHARGING, FULL, FIZZLE, SHOT):
+            self.visibility = 1.0
+        elif s == IMPACT:
+            out = TIMING["clone_out_at"]
+            self.visibility = 1.0 - _smoothstep(out + 0.05, out + 0.25, st)
+        elif s == DISMISS:
+            self.visibility = 1.0 - _smoothstep(0.08, 0.3, st)
+        else:
+            self.visibility = 0.0
+
+    # -- drawing --------------------------------------------------------------
+    def draw(self, frame: np.ndarray) -> None:
+        if self._t is None:
+            return
+        t, s, st = self._t, self.state, self.state_t
+
+        # 1. The clone, behind you.
+        if self.visibility > 0 and self.mask is not None:
+            self.clone.compose(frame, self.mask, t, self.visibility)
+
+        # 2. Energy streaming from the clone's hands into the ball.
+        if s in (CHARGING, FULL) and self.ball_center is not None:
+            strength = ease_out_cubic(min(1.0, self.ball.level * 1.6)) * (0.8 if s == FULL else 1.0)
+            for i, ch in enumerate(self._clone_palms(t)):
+                if distance(ch, self.ball_center) < 4.0 * max(self.ball_size, 40):
+                    fx.energy_stream(frame, ch, self.ball_center, t, strength, strands=3, seed=i + 1,
+                                     width=max(2.0, self.ball_size * 0.035))
+
+        # 3. The ball in your palm.
+        if s in (CHARGING, FULL, FIZZLE, READY) and self.ball_center is not None:
+            self.ball.draw(frame, self.ball_center, self.ball_size * BALL_PER_HAND, t)
+
+        # 4. Smoke around the clone (behind you, like the clone), plus a flash inside it.
+        self.smoke.draw(frame, behind=self.mask)
+        if self.flash > 0 and self.flash_at is not None:
+            self._draw_flash(frame, self.flash_at, self.flash)
+
+        # 5. Full power: anime focus lines closing in on the ball.
+        if s == FULL and self.ball_center is not None:
+            pulse = 0.34 + 0.1 * math.sin(t * 9)
+            fx.focus_lines(frame, self.ball_center, pulse * min(1.0, st / 0.25), self.rng,
+                           count=60, inner=(0.62, 0.9))
+
+        # 6. The shot and the impact.
+        if s == SHOT:
+            self._draw_shot(frame, t, st)
+        elif s == IMPACT:
+            self._draw_impact(frame, t, st)
+
+        # 7. Camera shake last, so it moves everything together.
+        if self.shake_amp > 0.3:
+            fx.shake(frame, self.rng.normal(0, self.shake_amp), self.rng.normal(0, self.shake_amp * 0.7))
+
+    def _clone_palms(self, t: float) -> list[np.ndarray]:
+        return [read_palm(h).center for h in self.clone.clone_hands(t)]
+
+    def _draw_flash(self, frame: np.ndarray, at, amount: float) -> None:
+        w, h = self.frame_size
+        blit_additive(frame, _radial_sprite(int(min(w, h) * 0.32)), at, amount)
+
+    def _draw_shot(self, frame: np.ndarray, t: float, st: float) -> None:
+        """The ball flies at the camera: it grows huge and heads for the screen center."""
+        if self.shot_from is None:
+            return
+        w, h = self.frame_size
+        start, unit0 = self.shot_from
+        target = np.array([w / 2 + (start[0] - w / 2) * 0.25, h * 0.5])
+        u = min(1.0, st / TIMING["shot"])
+        def unit_at(uu: float) -> float:
+            return unit0 * (1.0 + 13.0 * (uu * uu) ** 1.15)  # accelerating toward the lens
+
+        # Draw the giant ball on a small canvas, then scale it up: it's a blur
+        # anyway, and a full-size ball would be a 3000-pixel sprite.
+        canvas_scale = min(0.35, 170.0 / unit_at(u))
+        cw, ch = max(8, int(w * canvas_scale)), max(8, int(h * canvas_scale))
+        canvas = np.zeros((ch, cw, 3), np.uint8)
+        # A few ghost copies along the path read as motion blur.
+        for k, lag in enumerate((0.16, 0.08, 0.0)):
+            uu = max(0.0, u - lag)
+            c = start + (target - start) * ease_out_cubic(uu)
+            unit = unit_at(uu)
+            inten = (0.35, 0.55, 1.0)[k]
+            self.ball.draw(canvas, c * canvas_scale, unit * canvas_scale, t, scale=1.0,
+                           intensity=inten, shadow=0.0)
+        canvas = cv2.resize(canvas, (w, h), interpolation=cv2.INTER_LINEAR)
+        cv2.add(frame, canvas, dst=frame)
+        fx.focus_lines(frame, target, 0.75, self.rng, count=110, inner=(0.25, 0.55))
+        if u > 0.7:  # the light starts to swallow the screen just before impact
+            fx.whiteout(frame, (u - 0.7) / 0.3 * 0.85)
+
+    def _draw_impact(self, frame: np.ndarray, t: float, st: float) -> None:
+        w, h = self.frame_size
+        diag = math.hypot(w, h)
+        # White-out: full white for a moment, then fades back.
+        white = 1.0 if st < 0.07 else max(0.0, 1.0 - ease_in_out_sine((st - 0.07) / 0.7))
+        fx.whiteout(frame, white)
+        fx.impact_streaks(frame, t, max(0.0, 1.0 - st / 1.1), rng_seed=3)
+        rings = []
+        for k, delay in enumerate((0.0, 0.12)):
+            u = (st - delay) / 0.65
+            if 0 < u < 1:
+                rings.append((diag * (0.08 + 0.75 * ease_out_cubic(u)), (1 - u) * (1.0 - 0.3 * k), 22 * (1 - 0.5 * u)))
+        fx.shockwave(frame, self.impact_center, rings)
+
+    # -- debug / HUD ----------------------------------------------------------
+    def prompt(self) -> str | None:
+        return {
+            IDLE: "Make the Shadow Clone sign (or press space)",
+            READY: "Hold your palm out toward your clone",
+            CHARGING: "Charging...",
+            FULL: "Thrust your palm at the camera to fire!",
+        }.get(self.state)
+
+    def debug_lines(self) -> list[str]:
+        lines = [self.hint, f"state: {self.state} ({self.state_t:4.1f}s)  clone: {self.visibility:.2f}",
+                 self.sign.describe() + f"  hold {self.sign_trigger.progress:4.0%}"]
+        if self.palm is not None:
+            lines.append(f"palm: size {self.palm[1]:.0f}px  hold {self.palm_trigger.progress:4.0%}  "
+                         f"thrust x{self.thrust.ratio:.2f} (fires at x{self.thrust.growth:.2f})")
+        else:
+            lines.append("palm: no open hand")
+        return lines
+
+    def draw_debug(self, frame: np.ndarray) -> None:
+        h = frame.shape[0]
+        if self.clone.mirror_x is not None:
+            x = int(self.clone.mirror_x)
+            for y in range(0, h, 24):
+                cv2.line(frame, (x, y), (x, y + 12), (255, 0, 255), 2)
+        if self.clone.bbox:
+            x0, y0, x1, y1 = self.clone.bbox
+            cv2.rectangle(frame, (x0, y0), (x1, y1), (255, 0, 255), 1)
+        if self.sign.center is not None:
+            color = (0, 255, 0) if self.sign.is_sign else (0, 165, 255)
+            cv2.drawMarker(frame, tuple(int(v) for v in self.sign.center), color, cv2.MARKER_TILTED_CROSS, 22, 2)
+        if self.ball_center is not None and self.state in (READY, CHARGING, FULL):
+            cv2.circle(frame, tuple(int(v) for v in self.ball_center),
+                       int(self.ball_size * BALL_PER_HAND), (0, 200, 255), 1, cv2.LINE_AA)
+
+
+_SPRITES: dict[int, np.ndarray] = {}
+
+
+def _radial_sprite(r: int) -> np.ndarray:
+    """Soft white-blue radial glow, for the flash inside the summoning smoke."""
+    if r not in _SPRITES:
+        yy, xx = np.mgrid[-r:r, -r:r].astype(np.float32)
+        d = np.sqrt(xx * xx + yy * yy) / r
+        g = np.clip(1 - d, 0, 1) ** 2
+        _SPRITES[r] = np.clip(np.stack([g * 255, g * 250, g * 235], -1), 0, 255).astype(np.uint8)
+    return _SPRITES[r]
