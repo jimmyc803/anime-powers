@@ -58,3 +58,19 @@ def test_thrust_fires_once_on_fast_growth():
 def test_thrust_ignores_slow_approach():
     th = ThrustDetector(window_s=0.3, growth=1.3)
     assert not any(th.update(100 + i * 1.0, i / 30) for i in range(90))  # +30 % over 3 s
+
+
+def test_thrust_counts_when_hand_vanishes_mid_push():
+    th = ThrustDetector()
+    for i in range(10):
+        assert not th.update(100.0, i / 30)
+    assert not th.update(108.0, 10 / 30)
+    assert not th.update(118.0, 11 / 30)   # growing, not yet x1.3
+    assert th.update(None, 12 / 30)        # then the tracker loses it: that's the thrust
+
+
+def test_hand_simply_leaving_is_not_a_thrust():
+    th = ThrustDetector()
+    for i in range(10):
+        th.update(100.0, i / 30)
+    assert not th.update(None, 10 / 30)

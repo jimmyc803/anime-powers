@@ -301,21 +301,33 @@ class ThrustDetector:
 
     A hand moving toward the camera looks bigger, so: the hand's size now is at
     least `growth` times its smallest size within the last `window_s` seconds.
+
+    A fast thrust often motion-blurs the hand and the tracker drops it mid-push.
+    So a hand that vanishes right after clearly growing (`lost_growth`) also counts.
     """
 
-    def __init__(self, window_s: float = 0.3, growth: float = 1.3, cooldown_s: float = 0.6) -> None:
+    def __init__(self, window_s: float = 0.3, growth: float = 1.3, cooldown_s: float = 0.6,
+                 lost_growth: float = 1.12, lost_within_s: float = 0.2) -> None:
         self.window_s = window_s
         self.growth = growth
         self.cooldown_s = cooldown_s
+        self.lost_growth = lost_growth
+        self.lost_within_s = lost_within_s
+        self._last_seen = -1e9
         self._hist: list[tuple[float, float]] = []
         self._until = -1e9
         self.ratio = 1.0  # latest size / window minimum, for the debug overlay
 
     def update(self, size: float | None, t: float) -> bool:
         if size is None or size <= 0:
+            fired = (bool(self._hist) and self.ratio >= self.lost_growth
+                     and t - self._last_seen <= self.lost_within_s and t >= self._until)
             self._hist.clear()
             self.ratio = 1.0
-            return False
+            if fired:
+                self._until = t + self.cooldown_s
+            return fired
+        self._last_seen = t
         self._hist.append((t, size))
         self._hist = [(ht, hs) for ht, hs in self._hist if t - ht <= self.window_s]
         self.ratio = size / min(hs for _, hs in self._hist)
