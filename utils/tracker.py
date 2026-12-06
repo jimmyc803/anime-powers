@@ -17,6 +17,21 @@ from mediapipe.tasks.python import BaseOptions, vision
 
 DEFAULT_MODEL = Path(__file__).resolve().parent.parent / "models" / "hand_landmarker.task"
 
+# MediaPipe's older docs say handedness assumes a mirrored (selfie) image. The
+# Tasks HandLandmarker does the opposite: on our mirrored frames it reports the
+# other hand. Measured on 24 hand-labelled real frames (2026-12-06): with the
+# labels taken as-is, 0/12 palms and 0/12 backs were classified correctly; with
+# them swapped, 12/12 and 12/12. So we swap by default.
+LABELS_INVERTED_ON_MIRRORED_INPUT = True
+
+
+def person_hand_label(mediapipe_label: str, user_swap: bool = False) -> str:
+    """Turn MediaPipe's label into the person's actual hand ("Left"/"Right")."""
+    swap = LABELS_INVERTED_ON_MIRRORED_INPUT != user_swap
+    if not swap:
+        return mediapipe_label
+    return "Left" if mediapipe_label == "Right" else "Right"
+
 
 @dataclass
 class Hand:
@@ -75,8 +90,8 @@ class HandTracker:
         # The model works on a ~224px crop internally, so feeding it a 640px-wide
         # copy instead of full 720p loses nothing and saves conversion time.
         self.detect_width = detect_width
-        # MediaPipe labels handedness assuming a mirrored (selfie) image, which is
-        # what main.py feeds it. If labels ever come out reversed, flip this.
+        # Extra user override on top of LABELS_INVERTED_ON_MIRRORED_INPUT, in case a
+        # different MediaPipe version or camera flips it back (--swap-handedness).
         self.swap_handedness = swap_handedness
         # Wrist-to-middle-knuckle under this many pixels is almost always a false detection.
         self.min_hand_size = min_hand_size
@@ -100,9 +115,7 @@ class HandTracker:
             pts = np.array([(lm.x * w, lm.y * h, lm.z * w) for lm in landmarks], dtype=np.float32)
             if np.hypot(*(pts[9, :2] - pts[0, :2])) < self.min_hand_size:
                 continue
-            label = handedness[0].category_name
-            if self.swap_handedness:
-                label = "Left" if label == "Right" else "Right"
+            label = person_hand_label(handedness[0].category_name, self.swap_handedness)
             hands.append(Hand(points=pts, handedness=label, score=handedness[0].score))
         return hands
 

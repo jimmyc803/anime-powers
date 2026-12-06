@@ -79,7 +79,7 @@ def main() -> None:
                     help="save recordings mirrored like the preview (default: true orientation, "
                          "so text on clothes reads correctly)")
     ap.add_argument("--swap-handedness", action="store_true",
-                    help="use if debug mode shows your right hand labeled 'Left'")
+                    help="flip Left/Right if Rasengan triggers on the back of your hand instead of the palm")
     args = ap.parse_args()
 
     cap = open_camera(args.camera, args.width, args.height)

@@ -45,7 +45,7 @@ PALM_POINTS = [WRIST, INDEX_MCP, MIDDLE_MCP, RING_MCP, PINKY_MCP]
 EXTENDED_RATIO = 1.15
 # Palm-facing score: cross product normalized by hand size squared.
 # ~0.5 for a flat palm square to the camera, ~0 when the hand is edge-on.
-FACING_THRESHOLD = 0.15
+FACING_THRESHOLD = 0.10  # real tilted palms scored as low as 0.13; real backs <= -0.44
 
 
 def distance(a: np.ndarray, b: np.ndarray) -> float:
