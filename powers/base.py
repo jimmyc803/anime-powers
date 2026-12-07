@@ -54,6 +54,11 @@ class Power(ABC):
     def draw_debug(self, frame: np.ndarray) -> None:
         """Optional extra debug drawing (e.g. trigger progress)."""
 
+    def readout(self) -> list[str]:
+        """Code-style lines for the vision overlay (v key), e.g. "> rasengan.charge = 0.72".
+        Unlike debug_lines() these are recorded, so keep them short and true."""
+        return []
+
     def on_key(self, key: int) -> bool:
         """Handle a key main.py doesn't use (e.g. space, 0). Return True if used."""
         return False

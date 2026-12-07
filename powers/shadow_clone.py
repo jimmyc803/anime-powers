@@ -447,6 +447,17 @@ class ShadowCloneRasengan(Power):
             lines.append("palm: no open hand")
         return lines
 
+    def readout(self) -> list[str]:
+        lines = [f"> jutsu.state = {self.state}"]
+        if self.state == IDLE:
+            seen = "shadow clone" if self.sign.is_sign else "none"
+            lines.append(f"> hand_sign: {seen}   held {self.sign_trigger.progress:.0%}")
+        if self.visibility > 0:
+            lines.append(f"> clone.opacity = {self.visibility:.2f}")
+        if self.ball.level > 0:
+            lines.append(f"> rasengan.charge = {self.ball.level:.2f}")
+        return lines
+
     def draw_debug(self, frame: np.ndarray) -> None:
         h = frame.shape[0]
         if self.clone.mirror_x is not None:

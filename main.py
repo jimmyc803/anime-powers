@@ -3,7 +3,7 @@
     python main.py                  # default camera
     python main.py --camera 1       # another camera (e.g. an external webcam)
 
-Keys:  1-9 pick a power   d debug overlay   r start/stop recording
+Keys:  1-9 pick a power   v vision overlay (recorded)   d debug overlay   r start/stop recording
        c debug capture (saves frames + log to debug/)   q / Esc quit
        Powers can use more keys, e.g. Shadow Clone Rasengan: space = next beat, 0 = reset
 """
@@ -23,6 +23,7 @@ from utils.capture import DebugCapture
 from utils.recorder import Recorder
 from utils.smoothing import EMA
 from utils.tracker import HandTracker
+from utils.vision_overlay import VisionOverlay, mirror_hands
 
 WINDOW = "anime-powers"
 
@@ -78,6 +79,8 @@ def main() -> None:
     ap.add_argument("--record-true-orientation", action="store_true",
                     help="save recordings un-mirrored, like a phone's selfie video, so text on "
                          "clothes reads correctly (default: mirrored, exactly like the preview)")
+    ap.add_argument("--vision", action="store_true",
+                    help="start with the vision overlay on (hand skeleton + live readout, recorded; v toggles)")
     ap.add_argument("--swap-handedness", action="store_true",
                     help="flip Left/Right if Rasengan triggers on the back of your hand instead of the palm")
     args = ap.parse_args()
@@ -86,6 +89,8 @@ def main() -> None:
     tracker = HandTracker(num_hands=2, swap_handedness=args.swap_handedness)
     recorder = Recorder(fps=30)
     capture = DebugCapture()
+    vision = VisionOverlay()
+    vision.on = args.vision
     if args.capture:
         capture.start()
 
@@ -100,7 +105,7 @@ def main() -> None:
     toast, toast_until = (error or ""), (time.monotonic() + 6.0 if error else 0.0)
 
     cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
-    print("anime-powers running. Keys: 1-9 power, d debug, r record, c capture, q quit.", flush=True)
+    print("anime-powers running. Keys: 1-9 power, v vision, d debug, r record, c capture, q quit.", flush=True)
 
     try:
         while True:
@@ -125,10 +130,19 @@ def main() -> None:
             power.update(hands, frame, t)
             power.draw(frame)
 
-            # Record the clean frame: effect only, no menu or debug overlay. Mirrored,
-            # exactly like the preview, unless true orientation was asked for.
+            # The un-mirrored copy is flipped before the vision overlay is drawn, so
+            # its text reads the right way round too.
+            record = cv2.flip(frame, 1) if recorder.active and args.record_true_orientation else None
+            if vision.on:  # skeleton + live readout: part of the picture, so it's recorded
+                readout = power.readout()
+                vision.draw(frame, hands, readout)
+                if record is not None:
+                    vision.draw(record, mirror_hands(hands, frame.shape[1]), readout)
+
+            # Record the frame without the menu or debug overlay. Mirrored, exactly
+            # like the preview, unless true orientation was asked for.
             if recorder.active:
-                recorder.write(cv2.flip(frame, 1) if args.record_true_orientation else frame, t)
+                recorder.write(frame if record is None else record, t)
 
             lines = power.debug_lines()
             lines.append(f"{fps.value or 0:5.1f} fps   hands: {len(hands)}")
@@ -146,7 +160,7 @@ def main() -> None:
                 hud.draw_landmarks(frame, hands)
                 power.draw_debug(frame)
                 hud.draw_debug_text(frame, lines)
-            hud.draw_menu(frame, [p.name for p in POWERS], power_index, debug, capture.active)
+            hud.draw_menu(frame, [p.name for p in POWERS], power_index, debug, capture.active, vision.on)
             prompt = power.prompt()
             if prompt:
                 hud.draw_prompt(frame, prompt)
@@ -162,6 +176,8 @@ def main() -> None:
                 break
             if key == ord("d"):
                 debug = not debug
+            elif key == ord("v"):
+                toast, toast_until = ("Vision overlay ON (recorded)" if vision.toggle() else "Vision overlay off"), t + 2.0
             elif key == ord("r"):
                 h, w = frame.shape[:2]
                 recording, path = recorder.toggle((w, h), t)

@@ -124,6 +124,7 @@ while charging, the ball fizzles out and you can start again.
 | `r` | Start / stop recording a video |
 | `space` | Shadow Clone: skip to the next step |
 | `0` | Shadow Clone: start over |
+| `v` | Show the hand-tracking skeleton and live numbers (these **are** recorded) |
 | `d` | Show the hand-tracking dots and numbers (for fixing problems) |
 | `q` or `Esc` | Quit |
 
@@ -135,6 +136,11 @@ folder inside the project, named with the date and time
 
 - The menu and on-screen instructions are **not** in the recording, only you
   and the effects, so the clip is ready to edit.
+- Want to show the computer vision behind it? Press `v` before recording: the
+  dots and lines on your hands and a small live readout (how many hands it sees,
+  your gesture, the Rasengan's charge) appear on screen **and** in the video.
+  Press `v` again to turn it off. The readout stays near the middle, so it's
+  still in frame if you crop the clip for a split-screen reel.
 - The saved video is mirrored, exactly like the preview. If you'd rather have it
   the way the camera sees you (like a phone's selfie video, so text on your shirt
   reads the right way), start with `.venv/bin/python main.py --record-true-orientation`.

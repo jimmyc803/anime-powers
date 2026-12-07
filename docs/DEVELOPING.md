@@ -25,6 +25,7 @@ at the ball. The real you is always drawn in front of the clone and its smoke.
 | `--width 960 --height 540` | Camera resolution (default 1280x720) |
 | `--capture` | Start with debug capture on (frames + log saved to `debug/`) |
 | `--clone-mode copy` | Slide the clone sideways instead of mirroring it |
+| `--vision` | Start with the vision overlay on (skeleton + live readout, recorded; `v` toggles) |
 | `--record-true-orientation` | Save recordings un-mirrored (default: mirrored, like the preview) |
 | `--swap-handedness` | Flip Left/Right if the palm check is backwards on your setup |
 
@@ -87,7 +88,8 @@ utils/tracker.py        HandLandmarker wrapper, Hand dataclass
 utils/gestures.py       landmark indices, open palm, palm facing, HoldTrigger
 utils/smoothing.py      One Euro filter, EMA
 utils/glow.py           bloom, additive blit, easing curves
-utils/hud.py            menu, debug overlay, recording indicator
+utils/hud.py            menu, debug overlay, recording indicator (never recorded)
+utils/vision_overlay.py v key: hand skeleton + live readout (recorded)
 utils/recorder.py       mp4 writer that keeps real-time speed
 utils/synthetic.py      fake hand poses for tests and previews
 tools/preview_power.py  render a power with fake hands: PNGs, mp4, timing
@@ -148,6 +150,7 @@ class Power:
     def draw_debug(self, frame): ...              # optional: extra debug drawing
     def on_key(self, key): ...                    # optional: keys main.py doesn't use; return True if handled
     def prompt(self): ...                         # optional: "what to do next" text (shown, not recorded)
+    def readout(self): ...                        # optional: code-style lines for the v overlay (recorded)
     def close(self): ...                          # optional: release models when switching away
 ```
 

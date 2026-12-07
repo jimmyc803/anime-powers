@@ -602,6 +602,16 @@ class Rasengan(Power):
             lines.append(orb.debug_line(orb.label))
         return lines
 
+    def readout(self) -> list[str]:
+        lines = []
+        for orb in sorted(self._orbs, key=lambda o: o.label):
+            name = orb.label.lower()
+            if orb.fx.level > 0:
+                lines.append(f"> rasengan[{name}].charge = {orb.fx.level:.2f}")
+            elif orb.trigger.progress > 0:
+                lines.append(f"> rasengan[{name}]: holding {orb.trigger.progress:.0%}")
+        return lines or ["> rasengan: waiting for open palm"]
+
     def draw_debug(self, frame: np.ndarray) -> None:
         for orb in self._orbs:
             orb.draw_debug(frame)
