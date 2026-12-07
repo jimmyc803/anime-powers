@@ -229,4 +229,7 @@ def build_bank(seed: int = 7) -> dict[str, np.ndarray]:
         "fire": fire(rng),
         "boom": boom(rng),
         "fizzle": fizzle(rng),
+        # A voice line for the throw. Nothing built in (the code doesn't do voices):
+        # silent unless you put shout.mp3 in sounds/.
+        "shout": np.zeros(_n(0.05), np.float32),
     }

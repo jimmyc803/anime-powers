@@ -18,6 +18,9 @@ def test_bank_is_clean():
     assert {"rasengan_loop", "charge", "charge_big", "poof", "boom", "fire"} <= set(BANK)
     for name, buf in BANK.items():
         assert buf.dtype == np.float32 and np.isfinite(buf).all(), name
+        if name == "shout":  # no built-in voice: silent unless you add one
+            assert not buf.any()
+            continue
         assert 0.3 < np.abs(buf).max() <= 1.0, name
 
 
@@ -78,6 +81,7 @@ def test_shadow_clone_booms_on_impact():
     played = [ev[1] for _, ev in eng._log if ev[0] == "play"]
     assert played[:2] == ["seal", "poof"]
     assert "charge_big" in played and "fire" in played and "boom" in played
+    assert played.index("shout") == played.index("fire") + 1  # the voice line comes with the throw
 
 
 @pytest.mark.skipif(ffmpeg_exe() is None, reason="needs ffmpeg")

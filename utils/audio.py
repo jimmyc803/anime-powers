@@ -35,7 +35,7 @@ from utils.sfx import SR, build_bank
 
 SOUNDS_DIR = Path(__file__).resolve().parent.parent / "sounds"
 AUDIO_EXTS = (".wav", ".mp3", ".m4a", ".aac", ".ogg", ".flac")
-LOOP_FROM_S = 1.2      # the held whir loops the last this-many seconds of rasengan.*
+LOOP_FROM_S = 1.0      # the held whir loops the last this-many seconds of rasengan.*
 LOOP_XFADE_S = 0.15
 DEVICE_CHECK_S = 1.5  # how often to look for a new output (AirPods connected...)
 BLOCK = 441          # offline mixing step: 10 ms
@@ -83,7 +83,8 @@ def _active_rms(x: np.ndarray) -> float:
 
 def _match_loudness(x: np.ndarray, like: np.ndarray) -> np.ndarray:
     """Scale x to sound as loud as the built-in sound it replaces. Peaks may go a
-    little over 1: the mixer's soft limiter rounds them off."""
+    little over 1: the mixer's soft limiter rounds them off. (No built-in sound,
+    like the silent shout: left as it is.)"""
     target, have = _active_rms(like), _active_rms(x)
     if target <= 0 or have <= 0:
         return x

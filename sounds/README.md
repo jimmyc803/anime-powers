@@ -8,7 +8,8 @@ The file name picks the sound it replaces (any of .wav .mp3 .m4a .aac .ogg .flac
 
 | File | Plays when |
 |---|---|
-| `rasengan.mp3` | A Rasengan forms (both powers). Its last ~1.2 s is looped as the whir while the ball is out. |
+| `rasengan.mp3` | A Rasengan forms (both powers). Its last ~1 s is looped as the whir while the ball is out, so use just the wind-up, **no voice** (a voice in it would repeat). |
+| `shout.mp3` | You throw the big ball (Shadow Clone scene): a voice line. There's no built-in one. |
 | `poof.mp3` | The clone appears or vanishes in smoke |
 | `seal.mp3` | The Shadow Clone hand sign locks in |
 | `full.mp3` | The big ball reaches full power |

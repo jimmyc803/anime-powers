@@ -164,6 +164,7 @@ class ShadowCloneRasengan(Power):
             self.sound.play("fizzle", t, gain=0.8)
         elif state == SHOT:
             self.sound.play("fire", t, gain=0.9)
+            self.sound.play("shout", t, gain=1.0)   # your voice line, if sounds/ has one
         elif state == IMPACT:
             self.sound.play("boom", t, gain=1.0)
         elif state == DISMISS:
