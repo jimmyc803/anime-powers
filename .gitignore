@@ -11,3 +11,4 @@ debug/
 # Your own sound files: kept on your computer, never committed (only the README is).
 sounds/*
 !sounds/README.md
+.running.pid

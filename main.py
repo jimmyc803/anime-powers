@@ -13,8 +13,11 @@ from __future__ import annotations
 
 import argparse
 import inspect
+import os
+import subprocess
 import sys
 import time
+from pathlib import Path
 
 import cv2
 
@@ -79,6 +82,26 @@ def open_camera(index: int, width: int, height: int) -> cv2.VideoCapture:
     )
 
 
+RUNNING_FILE = Path(__file__).resolve().with_name(".running.pid")
+
+
+def already_running() -> int | None:
+    """The process ID of another anime-powers that's still open, if there is one.
+    Two copies would both use the camera and both play sounds."""
+    try:
+        pid = int(RUNNING_FILE.read_text().strip())
+    except (OSError, ValueError):
+        return None
+    if pid == os.getpid() or sys.platform == "win32":  # (no cheap, safe check on Windows)
+        return None
+    try:
+        cmd = subprocess.run(["ps", "-p", str(pid), "-o", "command="],
+                             capture_output=True, text=True, timeout=2).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return pid if "main.py" in cmd else None  # a reused PID from some other program doesn't count
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--camera", type=int, default=0, help="camera index (default 0)")
@@ -99,6 +122,12 @@ def main() -> None:
     ap.add_argument("--swap-handedness", action="store_true",
                     help="flip Left/Right if Rasengan triggers on the back of your hand instead of the palm")
     args = ap.parse_args()
+
+    other = already_running()
+    if other:
+        sys.exit(f"anime-powers is already open (process {other}). Switch to its window, or close it "
+                 f"with q, then start it again.")
+    RUNNING_FILE.write_text(str(os.getpid()))
 
     cap = open_camera(args.camera, args.width, args.height)
     tracker = HandTracker(num_hands=2, swap_handedness=args.swap_handedness)
@@ -249,6 +278,7 @@ def main() -> None:
         tracker.close()
         cap.release()
         cv2.destroyAllWindows()
+        RUNNING_FILE.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
