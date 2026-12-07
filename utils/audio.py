@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 import threading
 import wave
 from pathlib import Path
@@ -36,6 +37,7 @@ SOUNDS_DIR = Path(__file__).resolve().parent.parent / "sounds"
 AUDIO_EXTS = (".wav", ".mp3", ".m4a", ".aac", ".ogg", ".flac")
 LOOP_FROM_S = 1.2      # the held whir loops the last this-many seconds of rasengan.*
 LOOP_XFADE_S = 0.15
+DEVICE_CHECK_S = 1.5  # how often to look for a new output (AirPods connected...)
 BLOCK = 441          # offline mixing step: 10 ms
 STOP_FADE_S = 0.12   # a stopped one-shot fades out over this long
 GAIN_SLEW_S = 0.05   # held sounds glide to a new volume (time constant ~50 ms, no zipper noise)
@@ -112,6 +114,35 @@ def load_user_sounds(bank: dict[str, np.ndarray], folder: Path = SOUNDS_DIR) -> 
             bank[slot] = _match_loudness(x, bank[slot]).astype(np.float32)
         used.append(path.name)
     return used
+
+
+def system_output_id() -> int | None:
+    """macOS: the ID of the output the Mac is using right now (it changes when you
+    connect AirPods, for example). None elsewhere or if it can't be read. ~1 ms."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        import ctypes
+        import ctypes.util
+
+        global _coreaudio
+        if "_coreaudio" not in globals():
+            _coreaudio = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreAudio"))
+
+        class Address(ctypes.Structure):
+            _fields_ = [("selector", ctypes.c_uint32), ("scope", ctypes.c_uint32), ("element", ctypes.c_uint32)]
+
+        def code(s: str) -> int:
+            return int.from_bytes(s.encode(), "big")
+
+        # kAudioObjectSystemObject (1), kAudioHardwarePropertyDefaultOutputDevice, global scope.
+        address = Address(code("dOut"), code("glob"), 0)
+        device, size = ctypes.c_uint32(0), ctypes.c_uint32(4)
+        status = _coreaudio.AudioObjectGetPropertyData(1, ctypes.byref(address), 0, None,
+                                                       ctypes.byref(size), ctypes.byref(device))
+        return int(device.value) if status == 0 else None
+    except Exception:
+        return None
 
 
 class Mixer:
@@ -199,17 +230,54 @@ class SoundEngine(Silent):
         self._log: list[tuple[float, tuple]] | None = None
         self._log_t0 = 0.0
         self._stream = None
+        self._live_on = live
+        self._device_id = None
+        self._stop = threading.Event()
         self.problem = None
+        self.device_name = None
         if live:
-            try:
-                import sounddevice as sd
+            self._open_stream()
+            if self._stream is not None and sys.platform == "darwin":
+                # Follow the Mac's output: if you connect AirPods (or unplug them)
+                # while the app runs, the sound moves with it.
+                threading.Thread(target=self._watch_output, daemon=True).start()
 
-                self._stream = sd.OutputStream(samplerate=SR, channels=1, dtype="float32",
-                                               blocksize=1024, latency="low", callback=self._callback)
-                self._stream.start()
-            except Exception as e:  # no sounddevice, no speakers, device busy...
-                self._stream = None
-                self.problem = f"Sound is off ({e.__class__.__name__}: {e}). Recordings still get sound."
+    def _open_stream(self, refresh: bool = False) -> None:
+        try:
+            import sounddevice as sd
+
+            if refresh:  # PortAudio only sees devices that existed when it started
+                sd._terminate()
+                sd._initialize()
+            self._device_id = system_output_id()
+            stream = sd.OutputStream(samplerate=SR, channels=1, dtype="float32",
+                                     blocksize=1024, latency="low", callback=self._callback)
+            stream.start()
+            self._stream = stream
+            self.device_name = sd.query_devices(stream.device)["name"]
+            self.problem = None
+        except Exception as e:  # no sounddevice, no speakers, device busy...
+            self._stream = None
+            self.problem = f"Sound is off ({e.__class__.__name__}: {e}). Recordings still get sound."
+
+    def _close_stream(self) -> None:
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            try:
+                stream.stop()
+                stream.close()
+            except Exception:
+                pass
+
+    def _watch_output(self) -> None:
+        while not self._stop.wait(DEVICE_CHECK_S):
+            now = system_output_id()
+            if now is None or now == self._device_id:
+                continue
+            self._close_stream()
+            self._open_stream(refresh=True)
+            if self._stream is not None:
+                print(f"Sound now playing on: {self.device_name}", flush=True)
 
     # -- what powers call ---------------------------------------------------
     def length(self, name: str) -> float:
@@ -232,8 +300,10 @@ class SoundEngine(Silent):
 
     def _event(self, t: float, ev: tuple) -> None:
         with self._lock:
-            if self._stream is not None:
+            if self._live_on:
                 self._queue.append(ev)
+                if len(self._queue) > 2000:  # speakers gone for a while: don't pile up
+                    del self._queue[:1000]
             if self._log is not None:
                 self._log.append((t, ev))
 
@@ -259,10 +329,8 @@ class SoundEngine(Silent):
         return render_log(self.bank, [(t - self._log_t0, ev) for t, ev in log], duration)
 
     def close(self) -> None:
-        if self._stream is not None:
-            self._stream.stop()
-            self._stream.close()
-            self._stream = None
+        self._stop.set()
+        self._close_stream()
 
 
 def render_log(bank: dict[str, np.ndarray], log: list[tuple[float, tuple]], duration: float) -> np.ndarray:
