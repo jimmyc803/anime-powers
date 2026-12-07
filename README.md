@@ -21,9 +21,10 @@ Needs Python 3.11 or 3.12 (MediaPipe has no wheels for older versions) and a web
 ```
 
 This creates `.venv`, installs the requirements and downloads the models:
-hand tracking (`models/hand_landmarker.task`, ~8 MB) and person cut-out for the
-Shadow Clone (`models/selfie_segmenter_landscape.tflite`, ~250 KB).
-Already set up before the Shadow Clone existed? Run `python scripts/download_models.py`.
+hand tracking (`models/hand_landmarker.task`, ~8 MB) and person + skin
+segmentation (`models/selfie_multiclass_256x256.tflite`, ~16 MB) for the clone and
+for drawing your hand in front of the ball. Set up before those existed? Run
+`python scripts/download_models.py`.
 
 <details><summary>Windows, or doing it by hand</summary>
 
@@ -86,7 +87,8 @@ there dismisses it. If your palm disappears for more than ~0.6 s while charging,
 the ball fizzles and you can start again.
 
 **How the clone works.** It's you, from a quarter of a second ago. MediaPipe's
-selfie segmenter cuts you out of each frame (`utils/segmentation.py`), and the
+multiclass selfie segmenter cuts you out of each frame (`utils/segmentation.py`;
+only the largest person is kept, so someone else in the room isn't cloned), and the
 clone is that cut-out from a short frame history, pasted beside you
 (`utils/clone.py`). By default it's **mirrored** across a line next to you, so
 it faces you, and when you reach toward it, it reaches back: your hands meet
@@ -298,12 +300,13 @@ for the charge-up and fade.
 
 - `draw(frame)` gets the whole frame, so you can tint it, darken it, or replace
   the background.
-- To keep *yourself* in front of a generated background, add MediaPipe's selfie
-  segmenter. Add this to `MODELS` in `scripts/download_models.py`:
-  `"selfie_segmenter.tflite": "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite"`.
-  Then run it with `mediapipe.tasks.python.vision.ImageSegmenter` (VIDEO mode,
-  `output_confidence_masks=True`) and blend `frame * mask + background * (1 - mask)`.
-  It is a second model per frame, so measure fps in debug mode.
+- To keep *yourself* in front of a generated background, use
+  `utils.segmentation.PersonSegmenter`: call `submit(frame, ms)` in your power's
+  `prepare()` (it runs on another thread while the hands are tracked) and
+  `collect(frame, ms)` in `update()`. That gives `.mask` (you) and `.skin` (hands
+  and arms); blend `frame * mask + background * (1 - mask)`.
+- To put a hand in front of something you drew, see `utils/occlusion.py`:
+  `grab_hand()` before drawing, `restore_hand(..., skin=segmenter.skin)` after.
 - Pick a trigger the hand tracker can actually see, e.g. both hands up with
   specific fingers extended, held for 1 s. Crossed fingers are hard to detect.
   Build it from `read_palm(hand).fingers`.

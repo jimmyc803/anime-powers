@@ -1,14 +1,22 @@
-"""Keep your real fingers in front of an effect drawn over your hand.
+"""Layering: keep your real hand in front of an effect drawn over it.
 
-Effects are painted on top of the camera image, so a ball "held" in the palm
-covers the fingers too and looks like it's floating in front of the hand. To
-make it look gripped: copy the finger pixels before drawing, then paste them
-back on top afterwards, along the finger landmarks (middle joint to tip, plus
-the thumb), with soft edges and a little of the glow left on them.
+The picture is built back to front, like layers:
 
-    grab = grab_fingers(frame, points, size)   # before drawing the effect
+    you and the room  ->  the ball (and its glow)  ->  your hand
+
+Effects are painted on top of the camera image, so on their own they'd cover the
+hand too. To put the hand back on top: copy the hand's pixels before drawing, then
+paste them back afterwards through a soft "hand mask".
+
+The hand mask comes from two sources:
+- the segmenter's skin mask (exact outline of hands and arms), limited to the area
+  around this hand's landmarks so your face and the other hand aren't included;
+- without a skin mask (no model, tests): a shape drawn from the landmarks
+  (palm polygon + thick finger lines).
+
+    grab = grab_hand(frame, points, size)          # before drawing the effect
     ...draw the effect...
-    restore_fingers(frame, grab, points, size)  # after
+    restore_hand(frame, grab, points, size, skin)  # after
 """
 
 from __future__ import annotations
@@ -16,35 +24,65 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-# Landmark chains that can sit in front of a ball held in the palm.
+# Landmark chains drawn as thick lines for the landmark-only hand shape.
 FINGER_CHAINS = [
-    (2, 3, 4),      # thumb: MCP -> IP -> tip
-    (6, 7, 8),      # index: PIP -> DIP -> tip
-    (10, 11, 12),   # middle
-    (14, 15, 16),   # ring
-    (18, 19, 20),   # pinky
+    (1, 2, 3, 4),       # thumb
+    (5, 6, 7, 8),       # index: knuckle -> tip
+    (9, 10, 11, 12),    # middle
+    (13, 14, 15, 16),   # ring
+    (17, 18, 19, 20),   # pinky
 ]
-FINGER_WIDTH = 0.19  # finger thickness as a fraction of hand size (wrist -> middle knuckle)
-# Inside the ball, fingers only come back near its rim (from RIM_START to RIM_FULL
-# of the radius). Fingers pointing at the camera (palm turned up) cross the middle
-# of the ball on screen and would look like sticks through it; fingertips wrapping
-# its edge are what make it look held.
-RIM_START, RIM_FULL = 0.55, 0.85
+PALM = [0, 1, 2, 5, 9, 13, 17]
+FINGER_WIDTH = 0.21   # finger thickness, as a fraction of hand size (wrist -> middle knuckle)
+REGION_GROW = 0.35    # how far around the landmarks the skin mask is trusted, in hand sizes
+PAD = 0.8             # extra margin of the copied area, in hand sizes (covers the forearm a bit)
 
 
 def _box(points: np.ndarray, size: float, shape) -> tuple[int, int, int, int] | None:
-    idx = [i for chain in FINGER_CHAINS for i in chain]
-    pad = FINGER_WIDTH * size
+    pad = PAD * size
     h, w = shape[:2]
-    x0 = max(0, int(points[idx, 0].min() - pad)); x1 = min(w, int(points[idx, 0].max() + pad) + 1)
-    y0 = max(0, int(points[idx, 1].min() - pad)); y1 = min(h, int(points[idx, 1].max() + pad) + 1)
+    x0 = max(0, int(points[:, 0].min() - pad)); x1 = min(w, int(points[:, 0].max() + pad) + 1)
+    y0 = max(0, int(points[:, 1].min() - pad)); y1 = min(h, int(points[:, 1].max() + pad) + 1)
     if x1 <= x0 or y1 <= y0:
         return None
     return x0, y0, x1, y1
 
 
-def grab_fingers(frame: np.ndarray, points: np.ndarray | None, size: float):
-    """Copy the area around the fingers before an effect is drawn over it."""
+def landmark_hand_shape(points: np.ndarray, size: float, box, width: float = FINGER_WIDTH) -> np.ndarray:
+    """uint8 mask (box-sized) of the hand drawn from its landmarks."""
+    x0, y0, x1, y1 = box
+    mask = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    off = np.array([x0, y0], dtype=np.float32)
+    palm = ((points[PALM, :2] - off) * 16).astype(np.int32)
+    cv2.fillConvexPoly(mask, cv2.convexHull(palm), 255, cv2.LINE_AA, 4)
+    thick = max(2, int(width * size))
+    for chain in FINGER_CHAINS:
+        pts = points[list(chain), :2] - off
+        # The tip landmark is the fingertip pad, not its end: extend a little past it.
+        d = pts[-1] - pts[-2]
+        n = float(np.hypot(*d))
+        if n > 1e-3:
+            pts = np.vstack([pts, pts[-1] + d / n * 0.08 * size])
+        cv2.polylines(mask, [(pts * 16).astype(np.int32)], False, 255, thick, cv2.LINE_AA, 4)
+    return mask
+
+
+def hand_alpha(points: np.ndarray, size: float, box, skin: np.ndarray | None) -> np.ndarray:
+    """float32 0..1, box-sized: how much each pixel is this hand."""
+    x0, y0, x1, y1 = box
+    if skin is not None:
+        # Where the landmarks say the hand roughly is (generous), times the exact skin mask.
+        region = landmark_hand_shape(points, size, box, width=FINGER_WIDTH + 2 * REGION_GROW)
+        region = cv2.GaussianBlur(region, (0, 0), sigmaX=max(1.0, 0.1 * size))
+        alpha = skin[y0:y1, x0:x1] * (region.astype(np.float32) / 255.0)
+        return cv2.GaussianBlur(alpha, (0, 0), sigmaX=max(0.8, 0.015 * size))
+    shape = landmark_hand_shape(points, size, box)
+    shape = cv2.GaussianBlur(shape, (0, 0), sigmaX=max(1.0, 0.04 * size))
+    return shape.astype(np.float32) / 255.0
+
+
+def grab_hand(frame: np.ndarray, points: np.ndarray | None, size: float):
+    """Copy the area around the hand before an effect is drawn over it."""
     if points is None or size <= 1:
         return None
     box = _box(points, size, frame.shape)
@@ -54,26 +92,21 @@ def grab_fingers(frame: np.ndarray, points: np.ndarray | None, size: float):
     return box, frame[y0:y1, x0:x1].copy()
 
 
-def restore_fingers(frame: np.ndarray, grab, points: np.ndarray | None, size: float,
-                    strength: float = 0.85, ball=None) -> None:
-    """Paste the fingers back over the effect. `strength` < 1 leaves a little of
-    the effect's light on them, like glow spilling onto the skin. `ball` is
-    (center, radius): inside it, only the rim gets fingers back."""
+def restore_hand(frame: np.ndarray, grab, points: np.ndarray | None, size: float,
+                 skin: np.ndarray | None = None, strength: float = 0.88) -> None:
+    """Paste the hand back over the effect. `strength` < 1 leaves a little of the
+    effect's light on the skin, like glow spilling onto it."""
     if grab is None or points is None:
         return
-    (x0, y0, x1, y1), original = grab
-    mask = np.zeros((y1 - y0, x1 - x0), np.uint8)
-    width = max(2, int(FINGER_WIDTH * size))
-    off = np.array([x0, y0], dtype=np.float32)
-    for chain in FINGER_CHAINS:
-        pts = ((points[list(chain), :2] - off) * 16).astype(np.int32)
-        cv2.polylines(mask, [pts], False, 255, width, cv2.LINE_AA, 4)
-    mask = cv2.GaussianBlur(mask, (0, 0), sigmaX=max(1.0, width * 0.18))
-    alpha = mask.astype(np.float32) * (strength / 255.0)
-    if ball is not None and ball[1] > 1:
-        (bx, by), radius = ball
-        ys, xs = np.ogrid[y0:y1, x0:x1]
-        d = np.sqrt((xs - bx) ** 2 + (ys - by) ** 2, dtype=np.float32) / radius
-        alpha *= np.clip((d - RIM_START) / (RIM_FULL - RIM_START), 0.0, 1.0)
+    box, original = grab
+    x0, y0, x1, y1 = box
+    alpha = hand_alpha(points, size, box, skin) * strength
+    # Fade to nothing at the copied area's border, so a hand reaching past it never
+    # leaves a straight edge cut into the effect.
+    bh, bw = alpha.shape
+    ramp = max(2.0, 0.25 * size)
+    ys = np.minimum(np.arange(bh), np.arange(bh)[::-1]).astype(np.float32)
+    xs = np.minimum(np.arange(bw), np.arange(bw)[::-1]).astype(np.float32)
+    alpha *= np.clip(ys[:, None] / ramp, 0, 1) * np.clip(xs[None, :] / ramp, 0, 1)
     roi = frame[y0:y1, x0:x1]
     frame[y0:y1, x0:x1] = cv2.blendLinear(roi, original, 1.0 - alpha, alpha)

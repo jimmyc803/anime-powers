@@ -39,6 +39,11 @@ class Power(ABC):
     def draw(self, frame: np.ndarray) -> None:
         """Draw the effect onto `frame` (BGR uint8, modified in place)."""
 
+    def prepare(self, frame: np.ndarray, t: float | None = None) -> None:
+        """Called with the camera frame *before* hand tracking runs, so slow work
+        that doesn't need the hands (e.g. person segmentation) can start on another
+        thread and finish while the tracker works. Pick the result up in update()."""
+
     def reset(self) -> None:
         """Forget all state. Called when you switch to this power."""
 

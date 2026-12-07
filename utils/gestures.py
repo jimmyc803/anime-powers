@@ -68,22 +68,24 @@ def hand_size(hand: Hand) -> float:
     return landmark_distance(hand, WRIST, MIDDLE_MCP)
 
 
-HOLD_LIFT = 0.18    # how far toward the knuckles a held ball sits, in hand sizes
-NORMAL_LIFT = 0.5   # how far off the palm surface it floats, in hand sizes
+HOLD_LIFT = 0.18  # how far toward the knuckles the hold anchor sits, in hand sizes
+HOVER = 1.1       # a held ball floats this many of its radii above the anchor
 
 
 def hold_point(hand: Hand) -> np.ndarray:
-    """Where a ball held in this hand should sit.
-
-    Start at the palm center, move a little toward the knuckles (the plain center
-    drifts toward the wrist when the hand tilts back, which reads as "low"), then
-    float it off the palm along the way the palm faces. With the palm toward the
-    camera that direction points at the lens, so on screen the ball stays on the
-    palm; with the palm turned up it points at the ceiling, so the ball rests on top
-    of the hand instead of sinking into it."""
+    """The anchor a held ball hovers above: the palm center, moved a little toward
+    the knuckles (the plain center drifts toward the wrist when the hand tilts back,
+    which reads as "low"). Powers place the ball with hover_point()."""
     lift = hand.points[MIDDLE_MCP, :2] - hand.points[WRIST, :2]
-    off = palm_normal(hand)[:2] * (NORMAL_LIFT * hand_size(hand))
-    return palm_center(hand) + HOLD_LIFT * lift + off
+    return palm_center(hand) + HOLD_LIFT * lift
+
+
+def hover_point(anchor: np.ndarray, radius: float, t: float) -> np.ndarray:
+    """Where a ball of `radius` floats over a hand: straight up on screen from the
+    anchor, by a bit more than its radius, so it sits above the hand (the hand is
+    drawn in front of its lower edge), with a slow bob so it feels weightless."""
+    bob = 0.05 * radius * math.sin(t * 2.4)
+    return np.asarray(anchor, dtype=np.float32) + np.array([0.0, -(HOVER * radius + bob)], np.float32)
 
 
 def palm_center(hand: Hand) -> np.ndarray:

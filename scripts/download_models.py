@@ -19,8 +19,13 @@ MODELS = {
         "https://storage.googleapis.com/mediapipe-models/"
         "hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"
     ),
-    # Person cut-out for the Shadow Clone. The landscape variant (144x256 input)
-    # is made for 16:9 video and is faster than the square one.
+    # Person cut-out for the Shadow Clone + hand outline for layering the hand over
+    # the ball. Multiclass (hair / skin / clothes...) is much cleaner on real rooms.
+    "selfie_multiclass_256x256.tflite": (
+        "https://storage.googleapis.com/mediapipe-models/"
+        "image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite"
+    ),
+    # Small, fast fallback (person only, no skin class), used if the one above is missing.
     "selfie_segmenter_landscape.tflite": (
         "https://storage.googleapis.com/mediapipe-models/"
         "image_segmenter/selfie_segmenter_landscape/float16/latest/selfie_segmenter_landscape.tflite"

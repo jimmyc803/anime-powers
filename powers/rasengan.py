@@ -32,9 +32,9 @@ import cv2
 import numpy as np
 
 from powers.base import Power
-from utils.gestures import HoldTrigger, PalmReading, distance, hand_size, palm_center, read_palm
+from utils.gestures import HoldTrigger, PalmReading, distance, hand_size, hover_point, palm_center, read_palm
 from utils.glow import blit_additive, bloom, darken_under, ease_out_back, ease_out_cubic, scale_color
-from utils.occlusion import grab_fingers, restore_fingers
+from utils.occlusion import grab_hand, restore_hand
 from utils.smoothing import OneEuroFilter
 from utils.tracker import Hand
 
@@ -451,13 +451,18 @@ class _Orb:
     def finished(self) -> bool:
         return self.fx.finished and self.trigger.progress == 0
 
-    def draw(self, frame: np.ndarray, t: float) -> None:
-        # Fingers in front of the ball (only while the hand is actually seen).
+    def ball_center(self, t: float) -> np.ndarray | None:
+        """The ball hovers above the hand rather than sitting in the palm."""
+        if self.center is None:
+            return None
+        return hover_point(self.center, self.size * RADIUS_PER_HAND, t)
+
+    def draw(self, frame: np.ndarray, t: float, skin: np.ndarray | None = None) -> None:
+        # Layers, back to front: you -> the ball -> your hand (only while it's seen).
         points = self.reading.points if self.reading is not None else None
-        grab = grab_fingers(frame, points, self.size) if self.fx.level > 0 else None
-        radius = self.size * RADIUS_PER_HAND
-        self.fx.draw(frame, self.center, radius, t)
-        restore_fingers(frame, grab, points, self.size, ball=(self.center, radius))
+        grab = grab_hand(frame, points, self.size) if self.fx.level > 0 else None
+        self.fx.draw(frame, self.ball_center(t), self.size * RADIUS_PER_HAND, t)
+        restore_hand(frame, grab, points, self.size, skin=skin)
 
     def debug_line(self, label: str) -> str:
         rd = self.reading
@@ -485,11 +490,42 @@ class Rasengan(Power):
     name = "Rasengan"
     hint = "Rasengan: open palm up or toward the camera, hold ~0.5 s; close it to release"
 
-    def __init__(self, seed: int | None = None) -> None:
+    def __init__(self, seed: int | None = None, segmenter=None, hand_layer: bool = True) -> None:
         self.rng = np.random.default_rng(seed)
         self._orbs: list[_Orb] = []
         self._t: float | None = None
         _reference_sprite()  # build the ball image now, not on the first trigger
+        # The skin mask (from the person segmenter) gives the exact outline of the
+        # hand to draw in front of the ball. Without the model, a landmark-drawn
+        # hand shape is used instead.
+        self._segmenter = segmenter
+        self._hand_layer = hand_layer
+        self._submitted = False
+        self.skin: np.ndarray | None = None
+
+    def _get_segmenter(self):
+        if self._segmenter is None and self._hand_layer:
+            try:
+                from utils.segmentation import PersonSegmenter
+                self._segmenter = PersonSegmenter(refine=False)
+            except FileNotFoundError:
+                self._hand_layer = False
+        return self._segmenter
+
+    def _ball_showing(self) -> bool:
+        return any(o.fx.level > 0 or o.trigger.progress > 0 for o in self._orbs)
+
+    def prepare(self, frame: np.ndarray, t: float | None = None) -> None:
+        # Only pay for segmentation while a ball is (about to be) on screen.
+        self._submitted = False
+        if self._ball_showing() and self._get_segmenter() is not None:
+            self._segmenter.submit(frame, int(self.now(t) * 1000))
+            self._submitted = True
+
+    def close(self) -> None:
+        if self._segmenter is not None and hasattr(self._segmenter, "close"):
+            self._segmenter.close()
+            self._segmenter = None
 
     def reset(self) -> None:
         self._orbs.clear()
@@ -499,6 +535,11 @@ class Rasengan(Power):
         t = self.now(t)
         dt = 1 / 30 if self._t is None else min(0.1, max(1e-3, t - self._t))
         self._t = t
+        self.skin = None
+        if self._submitted:
+            self._segmenter.collect(frame, int(t * 1000))
+            self.skin = self._segmenter.skin
+            self._submitted = False
 
         # Match each hand to the orb nearest to it (tracking by position, not by
         # MediaPipe's Left/Right label, which can flip from frame to frame).
@@ -529,7 +570,7 @@ class Rasengan(Power):
         if self._t is None:
             return
         for orb in self._orbs:
-            orb.draw(frame, self._t)
+            orb.draw(frame, self._t, self.skin)
 
     def debug_lines(self) -> list[str]:
         lines = [self.hint]

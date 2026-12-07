@@ -116,7 +116,8 @@ def main() -> None:
             # Mirror first, then track: landmarks then line up with what you see,
             # and moving your hand right moves it right on screen, like a mirror.
             frame = cv2.flip(frame, 1)
-            hands = tracker.detect(frame, int(t * 1000))
+            power.prepare(frame, t)  # e.g. start segmentation on another thread...
+            hands = tracker.detect(frame, int(t * 1000))  # ...while the hands are tracked
 
             # Debug capture also keeps the clean camera frame, for offline replay.
             save_frame = capture.active and capture.wants_frame  # decide once per frame

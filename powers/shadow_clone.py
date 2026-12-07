@@ -24,10 +24,10 @@ from powers.rasengan import ACTIVE as BALL_ACTIVE
 from powers.rasengan import RasenganFX
 from utils import fx
 from utils.clone import CloneCompositor
-from utils.gestures import HoldTrigger, ThrustDetector, distance, read_palm, read_shadow_clone_sign
+from utils.gestures import HoldTrigger, ThrustDetector, distance, hover_point, read_palm, read_shadow_clone_sign
 from utils.glow import blit_additive, ease_out_cubic
 from utils.smoke import SmokePoof
-from utils.occlusion import grab_fingers, restore_fingers
+from utils.occlusion import grab_hand, restore_hand
 from utils.smoothing import OneEuroFilter
 from utils.tracker import Hand
 
@@ -89,6 +89,7 @@ class ShadowCloneRasengan(Power):
         self._key_charge = False   # charge started with space: don't fizzle for lack of a palm
         self.sign = read_shadow_clone_sign([])
         self.mask: np.ndarray | None = None
+        self.skin: np.ndarray | None = None  # hands/arms (segmenter), to layer the hand over the ball
         self.palm = None            # (center, size) of the hand holding the ball, raw
         self.palm_points = None     # its landmarks, to keep the fingers in front of the ball
         self.palm_seen_t = -1e9
@@ -109,6 +110,11 @@ class ShadowCloneRasengan(Power):
         self.thrust.reset()
         self.pos_filter.reset()
         self.size_filter.reset()
+
+    def prepare(self, frame: np.ndarray, t: float | None = None) -> None:
+        # Segmentation is the slow part (~15 ms): start it now, while hands are tracked.
+        if hasattr(self.segmenter, "submit"):
+            self.segmenter.submit(frame, int(self.now(t) * 1000))
 
     def close(self) -> None:
         if self._segmenter is not None and hasattr(self._segmenter, "close"):
@@ -147,7 +153,9 @@ class ShadowCloneRasengan(Power):
 
         # The person mask and a history of frames are needed for the clone, which
         # appears ~0.25 s "late", so keep them running in every state.
-        self.mask = self.segmenter.segment(frame, int(t * 1000))
+        self.mask = self.segmenter.collect(frame, int(t * 1000)) if hasattr(self.segmenter, "collect") \
+            else self.segmenter.segment(frame, int(t * 1000))
+        self.skin = getattr(self.segmenter, "skin", None)
         self.clone.push(t, frame, self.mask, hands)
 
         self.sign = read_shadow_clone_sign(hands)
@@ -253,8 +261,10 @@ class ShadowCloneRasengan(Power):
         self.palm_seen_t = t
         self.palm_points = r.points
         target = r.hold_point if r.hold_point is not None else r.center
-        self.ball_center = self.pos_filter(target, t)
+        anchor = self.pos_filter(target, t)
         self.ball_size = self.size_filter(r.size, t)
+        # The ball hovers above the hand; the hand is drawn in front of its lower edge.
+        self.ball_center = hover_point(anchor, self.ball_size * BALL_PER_HAND, t)
 
     def _fallback_palm(self) -> None:
         w, h = self.frame_size
@@ -324,9 +334,9 @@ class ShadowCloneRasengan(Power):
         if self.visibility > 0 and self.mask is not None:
             self.clone.compose(frame, self.mask, t, self.visibility)
 
-        # Fingers go back on top of the streams and ball at the end of step 3.
+        # Layers: you -> energy streams and ball -> your hand (put back at the end of step 3).
         holding = s in (CHARGING, FULL, FIZZLE) and self.palm_points is not None
-        grab = grab_fingers(frame, self.palm_points, self.ball_size) if holding else None
+        grab = grab_hand(frame, self.palm_points, self.ball_size) if holding else None
 
         # 2. Energy streaming from the clone's hands into the ball.
         if s in (CHARGING, FULL) and self.ball_center is not None:
@@ -339,9 +349,7 @@ class ShadowCloneRasengan(Power):
         # 3. The ball in your palm.
         if s in (CHARGING, FULL, FIZZLE, READY) and self.ball_center is not None:
             self.ball.draw(frame, self.ball_center, self.ball_size * BALL_PER_HAND, t)
-        if self.ball_center is not None:
-            restore_fingers(frame, grab, self.palm_points, self.ball_size,
-                            ball=(self.ball_center, self.ball_size * BALL_PER_HAND))
+        restore_hand(frame, grab, self.palm_points, self.ball_size, skin=self.skin)
 
         # 4. Smoke around the clone (behind you, like the clone), plus a flash inside it.
         self.smoke.draw(frame, behind=self.mask)
