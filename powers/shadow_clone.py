@@ -339,7 +339,9 @@ class ShadowCloneRasengan(Power):
         # 3. The ball in your palm.
         if s in (CHARGING, FULL, FIZZLE, READY) and self.ball_center is not None:
             self.ball.draw(frame, self.ball_center, self.ball_size * BALL_PER_HAND, t)
-        restore_fingers(frame, grab, self.palm_points, self.ball_size)
+        if self.ball_center is not None:
+            restore_fingers(frame, grab, self.palm_points, self.ball_size,
+                            ball=(self.ball_center, self.ball_size * BALL_PER_HAND))
 
         # 4. Smoke around the clone (behind you, like the clone), plus a flash inside it.
         self.smoke.draw(frame, behind=self.mask)

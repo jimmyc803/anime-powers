@@ -43,9 +43,14 @@ PALM_POINTS = [WRIST, INDEX_MCP, MIDDLE_MCP, RING_MCP, PINKY_MCP]
 # A straight finger's tip is ~1.3x farther from the wrist than its middle joint;
 # a curled one is closer than its middle joint (ratio < 1).
 EXTENDED_RATIO = 1.15
-# Palm-facing score: cross product normalized by hand size squared.
-# ~0.5 for a flat palm square to the camera, ~0 when the hand is edge-on.
-FACING_THRESHOLD = 0.10  # real tilted palms scored as low as 0.13; real backs <= -0.44
+# Palm-showing score (see palm_facing_score): about 1 for a palm square to the camera
+# or turned straight up, about -0.5 to -1 for the back of the hand.
+# Measured on real frames: palms held up or forward scored >= 0.32 (89 of 90),
+# backs of hands <= 0.22 (21 of 21).
+FACING_THRESHOLD = 0.28
+# How much an upturned palm counts. Weighting "toward the camera" in as well keeps a
+# palm-down hand that is tilted away from the camera (back showing) out.
+UP_TOWARD_MIX = 0.5
 
 
 def distance(a: np.ndarray, b: np.ndarray) -> float:
@@ -63,15 +68,22 @@ def hand_size(hand: Hand) -> float:
     return landmark_distance(hand, WRIST, MIDDLE_MCP)
 
 
-HOLD_LIFT = 0.18  # how far toward the knuckles a held ball sits, in hand sizes
+HOLD_LIFT = 0.18    # how far toward the knuckles a held ball sits, in hand sizes
+NORMAL_LIFT = 0.5   # how far off the palm surface it floats, in hand sizes
 
 
 def hold_point(hand: Hand) -> np.ndarray:
-    """Where a ball held in this hand should sit: the palm center moved a little
-    toward the knuckles (along wrist -> middle knuckle). The plain palm center
-    drifts toward the wrist when the hand tilts back, which reads as "low"."""
+    """Where a ball held in this hand should sit.
+
+    Start at the palm center, move a little toward the knuckles (the plain center
+    drifts toward the wrist when the hand tilts back, which reads as "low"), then
+    float it off the palm along the way the palm faces. With the palm toward the
+    camera that direction points at the lens, so on screen the ball stays on the
+    palm; with the palm turned up it points at the ceiling, so the ball rests on top
+    of the hand instead of sinking into it."""
     lift = hand.points[MIDDLE_MCP, :2] - hand.points[WRIST, :2]
-    return palm_center(hand) + HOLD_LIFT * lift
+    off = palm_normal(hand)[:2] * (NORMAL_LIFT * hand_size(hand))
+    return palm_center(hand) + HOLD_LIFT * lift + off
 
 
 def palm_center(hand: Hand) -> np.ndarray:
@@ -79,9 +91,16 @@ def palm_center(hand: Hand) -> np.ndarray:
     return hand.points[PALM_POINTS, :2].mean(axis=0)
 
 
+def distance3d(a: np.ndarray, b: np.ndarray) -> float:
+    """3D distance, using MediaPipe's depth estimate (z, in the same pixel scale as x)."""
+    return float(np.linalg.norm(a[:3] - b[:3]))
+
+
 def finger_extended(hand: Hand, pip: int, tip: int) -> bool:
+    """Measured in 3D: a finger pointing at the camera looks short on screen but
+    is still straight. (In 2D, 19 of 90 real upturned palms failed this check.)"""
     wrist = hand.points[WRIST]
-    return distance(hand.points[tip], wrist) > EXTENDED_RATIO * distance(hand.points[pip], wrist)
+    return distance3d(hand.points[tip], wrist) > EXTENDED_RATIO * distance3d(hand.points[pip], wrist)
 
 
 def thumb_extended(hand: Hand) -> bool:
@@ -90,23 +109,34 @@ def thumb_extended(hand: Hand) -> bool:
     return distance(hand.points[THUMB_TIP], pinky) > 1.05 * distance(hand.points[THUMB_IP], pinky)
 
 
-def palm_facing_score(hand: Hand) -> float:
-    """Positive when the palm faces the camera, negative when the back of the hand does.
+def palm_normal(hand: Hand) -> np.ndarray:
+    """Unit vector pointing out of the palm, in camera space: x right, y down, z away
+    from the camera (MediaPipe's depth convention).
 
-    Take two vectors from the wrist, one to the index knuckle and one to the pinky
-    knuckle. The sign of their 2D cross product says which way the hand is turned
-    (clockwise or counter-clockwise). A right palm and a left back-of-hand look
-    alike in this test, so the handedness label decides which sign means "palm".
+    Two vectors from the wrist, one to the index knuckle and one to the pinky knuckle,
+    span the palm; their 3D cross product is perpendicular to it. Which way is "out of
+    the palm" flips between left and right hands, so the handedness label decides.
     """
-    w = hand.points[WRIST, :2]
-    a = hand.points[INDEX_MCP, :2] - w
-    b = hand.points[PINKY_MCP, :2] - w
-    cross = float(a[0] * b[1] - a[1] * b[0])
-    size = hand_size(hand)
-    if size < 1e-6:
-        return 0.0
-    score = cross / (size * size)
-    return score if hand.handedness == "Right" else -score
+    w = hand.points[WRIST, :3]
+    c = np.cross(hand.points[INDEX_MCP, :3] - w, hand.points[PINKY_MCP, :3] - w)
+    norm = float(np.linalg.norm(c))
+    if norm < 1e-6:
+        return np.zeros(3, np.float32)
+    c = c / norm
+    return -c if hand.handedness == "Right" else c
+
+
+def palm_facing_score(hand: Hand) -> float:
+    """Positive when the palm is showing: facing the camera *or* turned up (the way
+    you'd hold a ball). Negative when the back of the hand shows or the palm faces down.
+
+    From the front, an upturned palm is nearly edge-on, so a flat 2D test can't tell
+    it from the back of the hand. The 3D palm direction can.
+    """
+    n = palm_normal(hand)
+    toward = -float(n[2])  # palm pointing at the camera
+    up = -float(n[1])      # palm pointing at the ceiling (screen y grows downward)
+    return max(toward, up + UP_TOWARD_MIX * toward)
 
 
 @dataclass
@@ -116,8 +146,8 @@ class PalmReading:
     center: np.ndarray        # (x, y) pixels
     size: float               # wrist to middle knuckle, pixels
     fingers: dict[str, bool]  # index/middle/ring/pinky/thumb -> extended?
-    facing: float             # palm_facing_score
-    is_open: bool             # all four fingers extended and palm toward camera
+    facing: float             # palm_facing_score: > 0 when the palm shows (forward or up)
+    is_open: bool             # all four fingers extended and the palm showing
     curl_z: float = 0.0       # see fingertip_depth_score; candidate palm-vs-back cue
     hold_point: np.ndarray | None = None  # where a held ball sits: palm center, nudged toward the knuckles
     points: np.ndarray | None = None      # the hand's 21 landmarks (pixels), for finger occlusion

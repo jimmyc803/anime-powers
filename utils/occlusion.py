@@ -25,6 +25,11 @@ FINGER_CHAINS = [
     (18, 19, 20),   # pinky
 ]
 FINGER_WIDTH = 0.19  # finger thickness as a fraction of hand size (wrist -> middle knuckle)
+# Inside the ball, fingers only come back near its rim (from RIM_START to RIM_FULL
+# of the radius). Fingers pointing at the camera (palm turned up) cross the middle
+# of the ball on screen and would look like sticks through it; fingertips wrapping
+# its edge are what make it look held.
+RIM_START, RIM_FULL = 0.55, 0.85
 
 
 def _box(points: np.ndarray, size: float, shape) -> tuple[int, int, int, int] | None:
@@ -50,9 +55,10 @@ def grab_fingers(frame: np.ndarray, points: np.ndarray | None, size: float):
 
 
 def restore_fingers(frame: np.ndarray, grab, points: np.ndarray | None, size: float,
-                    strength: float = 0.85) -> None:
+                    strength: float = 0.85, ball=None) -> None:
     """Paste the fingers back over the effect. `strength` < 1 leaves a little of
-    the effect's light on them, like glow spilling onto the skin."""
+    the effect's light on them, like glow spilling onto the skin. `ball` is
+    (center, radius): inside it, only the rim gets fingers back."""
     if grab is None or points is None:
         return
     (x0, y0, x1, y1), original = grab
@@ -64,5 +70,10 @@ def restore_fingers(frame: np.ndarray, grab, points: np.ndarray | None, size: fl
         cv2.polylines(mask, [pts], False, 255, width, cv2.LINE_AA, 4)
     mask = cv2.GaussianBlur(mask, (0, 0), sigmaX=max(1.0, width * 0.18))
     alpha = mask.astype(np.float32) * (strength / 255.0)
+    if ball is not None and ball[1] > 1:
+        (bx, by), radius = ball
+        ys, xs = np.ogrid[y0:y1, x0:x1]
+        d = np.sqrt((xs - bx) ** 2 + (ys - by) ** 2, dtype=np.float32) / radius
+        alpha *= np.clip((d - RIM_START) / (RIM_FULL - RIM_START), 0.0, 1.0)
     roi = frame[y0:y1, x0:x1]
     frame[y0:y1, x0:x1] = cv2.blendLinear(roi, original, 1.0 - alpha, alpha)

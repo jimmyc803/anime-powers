@@ -455,8 +455,9 @@ class _Orb:
         # Fingers in front of the ball (only while the hand is actually seen).
         points = self.reading.points if self.reading is not None else None
         grab = grab_fingers(frame, points, self.size) if self.fx.level > 0 else None
-        self.fx.draw(frame, self.center, self.size * RADIUS_PER_HAND, t)
-        restore_fingers(frame, grab, points, self.size)
+        radius = self.size * RADIUS_PER_HAND
+        self.fx.draw(frame, self.center, radius, t)
+        restore_fingers(frame, grab, points, self.size, ball=(self.center, radius))
 
     def debug_line(self, label: str) -> str:
         rd = self.reading
@@ -482,7 +483,7 @@ class _Orb:
 
 class Rasengan(Power):
     name = "Rasengan"
-    hint = "Rasengan: hold an open palm toward the camera ~0.5 s; close it to release"
+    hint = "Rasengan: open palm up or toward the camera, hold ~0.5 s; close it to release"
 
     def __init__(self, seed: int | None = None) -> None:
         self.rng = np.random.default_rng(seed)

@@ -9,7 +9,7 @@ no images, clips, logos or sounds from any show.
 
 | Power | Trigger |
 |---|---|
-| **1 Rasengan** | Open palm toward the camera, hold ~0.5 s. Close your hand to release. Works with both hands. |
+| **1 Rasengan** | Open palm up (as if holding a ball) or toward the camera, hold ~0.5 s. Close your hand to release. Works with both hands. |
 | **2 Shadow Clone Rasengan** | Shadow Clone seal → a clone of you appears → it helps you charge a big Rasengan → thrust your palm at the camera to fire. [How to perform it](#shadow-clone-rasengan) |
 
 ## Setup (one command)
@@ -327,7 +327,7 @@ ffmpeg -i recordings/<your-clip>.mp4 \
   reopen it. Close other apps using the camera. External webcam: `--camera 1`.
 - **Rasengan never triggers**: press `d`. The bottom panel shows
   `fingers TIMRP` (T thumb, I index, M middle, R ring, P pinky; `.` = curled),
-  `facing` and `open`. You need I, M, R and P shown, `facing` above `+0.15`,
+  `facing` and `open`. You need I, M, R and P shown, `facing` above `+0.28` (palm up or toward the camera),
   and a steady hand for half a second.
 - **It triggers on the back of your hand, but not your palm**: the handedness
   labels are reversed for your setup. Run `python main.py --swap-handedness`.
