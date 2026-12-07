@@ -33,9 +33,10 @@ MODELS = {
 }
 
 
-def _valid(path: Path) -> bool:
-    """A .task file is a zip bundle; a .tflite is a flatbuffer with a TFL3 tag."""
-    if path.suffix == ".task":
+def _valid(path: Path, kind: str) -> bool:
+    """A .task file is a zip bundle; a .tflite is a flatbuffer with a TFL3 tag.
+    `kind` is the final file's extension (the download goes to a .part file first)."""
+    if kind == ".task":
         return zipfile.is_zipfile(path)
     with open(path, "rb") as f:
         head = f.read(8)
@@ -44,7 +45,7 @@ def _valid(path: Path) -> bool:
 
 def download(name: str, url: str) -> None:
     dest = MODELS_DIR / name
-    if dest.exists() and _valid(dest):
+    if dest.exists() and _valid(dest, dest.suffix):
         print(f"[ok]   {name} already present")
         return
 
@@ -61,9 +62,10 @@ def download(name: str, url: str) -> None:
                 shown = pct // 10
                 print(f"       {pct:3d}% of {total / 1e6:.1f} MB")
 
-    if not _valid(tmp):
+    if not _valid(tmp, dest.suffix):
         tmp.unlink(missing_ok=True)
-        sys.exit(f"[fail] {name}: download is not a valid .task bundle")
+        sys.exit(f"[fail] {name}: the download is damaged or incomplete. Check your internet "
+                 "connection and run setup again.")
     tmp.replace(dest)
     print(f"[ok]   saved {dest.relative_to(MODELS_DIR.parent)}")
 
