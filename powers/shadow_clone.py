@@ -24,7 +24,7 @@ from powers.rasengan import ACTIVE as BALL_ACTIVE
 from powers.rasengan import RasenganFX
 from utils import fx
 from utils.clone import CloneCompositor
-from utils.gestures import HoldTrigger, ThrustDetector, distance, hover_point, read_palm, read_shadow_clone_sign
+from utils.gestures import HoldTrigger, ThrustDetector, bob, distance, float_point, read_palm, read_shadow_clone_sign
 from utils.glow import blit_additive, ease_out_cubic
 from utils.smoke import SmokePoof
 from utils.occlusion import grab_hand, restore_hand
@@ -260,11 +260,12 @@ class ShadowCloneRasengan(Power):
             self.size_filter.reset()
         self.palm_seen_t = t
         self.palm_points = r.points
-        target = r.hold_point if r.hold_point is not None else r.center
-        anchor = self.pos_filter(target, t)
+        # The ball floats clear above the hand, over the highest fingertip.
+        target = float_point(r.points, r.size * BALL_PER_HAND)
         self.ball_size = self.size_filter(r.size, t)
-        # The ball hovers above the hand; the hand is drawn in front of its lower edge.
-        self.ball_center = hover_point(anchor, self.ball_size * BALL_PER_HAND, t)
+        radius = self.ball_size * BALL_PER_HAND
+        self.ball_center = self.pos_filter(target, t) + bob(radius, t)
+        self.ball_center[1] = max(self.ball_center[1], 0.85 * radius)  # stay on screen
 
     def _fallback_palm(self) -> None:
         w, h = self.frame_size

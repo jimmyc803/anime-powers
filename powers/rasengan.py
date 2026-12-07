@@ -32,7 +32,7 @@ import cv2
 import numpy as np
 
 from powers.base import Power
-from utils.gestures import HoldTrigger, PalmReading, distance, hand_size, hover_point, palm_center, read_palm
+from utils.gestures import HoldTrigger, PalmReading, distance, bob, float_point, hand_size, palm_center, read_palm
 from utils.glow import blit_additive, bloom, darken_under, ease_out_back, ease_out_cubic, scale_color
 from utils.occlusion import grab_hand, restore_hand
 from utils.smoothing import OneEuroFilter
@@ -400,8 +400,10 @@ class _Orb:
         # Position: smooth when still, responsive on fast moves (beta is per px/s).
         self.pos_filter = OneEuroFilter(min_cutoff=1.5, beta=0.02)
         self.size_filter = OneEuroFilter(min_cutoff=0.8, beta=0.004)
-        self.center: np.ndarray | None = None
+        self.center: np.ndarray | None = None   # middle of the hand (for tracking)
         self.size = 0.0
+        self.ball_filter = OneEuroFilter(min_cutoff=1.5, beta=0.02)
+        self.ball_pos: np.ndarray | None = None  # where the ball floats, above the hand
         self.reading: PalmReading | None = None
         self.last_seen = -1e9
         self.label_vote: float | None = None
@@ -439,8 +441,11 @@ class _Orb:
         if t - self.last_seen > 0.4:  # hand came back after a gap: don't glide from the old spot
             self.pos_filter.reset()
             self.size_filter.reset()
+            self.ball_filter.reset()
         self.center = self.pos_filter(reading.hold_point if reading.hold_point is not None else reading.center, t)
         self.size = self.size_filter(reading.size, t)
+        if reading.points is not None:
+            self.ball_pos = self.ball_filter(float_point(reading.points, reading.size * RADIUS_PER_HAND), t)
         self.last_seen = t
 
     def step(self, t: float, dt: float) -> None:
@@ -453,9 +458,13 @@ class _Orb:
 
     def ball_center(self, t: float) -> np.ndarray | None:
         """The ball hovers above the hand rather than sitting in the palm."""
-        if self.center is None:
+        pos = self.ball_pos if self.ball_pos is not None else self.center
+        if pos is None:
             return None
-        return hover_point(self.center, self.size * RADIUS_PER_HAND, t)
+        radius = self.size * RADIUS_PER_HAND
+        center = pos + bob(radius, t)
+        center[1] = max(center[1], 0.85 * radius)  # hand near the top: stay on screen
+        return center
 
     def draw(self, frame: np.ndarray, t: float, skin: np.ndarray | None = None) -> None:
         # Layers, back to front: you -> the ball -> your hand (only while it's seen).

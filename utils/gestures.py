@@ -68,24 +68,31 @@ def hand_size(hand: Hand) -> float:
     return landmark_distance(hand, WRIST, MIDDLE_MCP)
 
 
-HOLD_LIFT = 0.18  # how far toward the knuckles the hold anchor sits, in hand sizes
-HOVER = 1.1       # a held ball floats this many of its radii above the anchor
+HOLD_LIFT = 0.18  # how far toward the knuckles the palm anchor sits, in hand sizes
+FLOAT_GAP = 0.25  # gap between the highest fingertip and the ball, in ball radii
+TIPS = [4, 8, 12, 16, 20]
 
 
 def hold_point(hand: Hand) -> np.ndarray:
-    """The anchor a held ball hovers above: the palm center, moved a little toward
-    the knuckles (the plain center drifts toward the wrist when the hand tilts back,
-    which reads as "low"). Powers place the ball with hover_point()."""
+    """The middle of the hand for tracking: the palm center, moved a little toward
+    the knuckles (the plain center drifts toward the wrist when the hand tilts back)."""
     lift = hand.points[MIDDLE_MCP, :2] - hand.points[WRIST, :2]
     return palm_center(hand) + HOLD_LIFT * lift
 
 
-def hover_point(anchor: np.ndarray, radius: float, t: float) -> np.ndarray:
-    """Where a ball of `radius` floats over a hand: straight up on screen from the
-    anchor, by a bit more than its radius, so it sits above the hand (the hand is
-    drawn in front of its lower edge), with a slow bob so it feels weightless."""
-    bob = 0.05 * radius * math.sin(t * 2.4)
-    return np.asarray(anchor, dtype=np.float32) + np.array([0.0, -(HOVER * radius + bob)], np.float32)
+def float_point(points: np.ndarray, radius: float, gap: float = FLOAT_GAP) -> np.ndarray:
+    """Where a ball of `radius` floats over a hand: horizontally over the hand
+    (between the palm and the fingertips), vertically clear above the hand's
+    highest point, with a small gap, like it's held up by the hand's energy."""
+    palm_x = float(points[PALM_POINTS, 0].mean())
+    tips_x = float(points[TIPS, 0].mean())
+    top = float(points[:, 1].min())
+    return np.array([(palm_x + tips_x) / 2, top - radius * (1.0 + gap)], np.float32)
+
+
+def bob(radius: float, t: float) -> np.ndarray:
+    """A slow up-and-down drift so the floating ball feels weightless."""
+    return np.array([0.0, -0.06 * radius * math.sin(t * 2.4)], np.float32)
 
 
 def palm_center(hand: Hand) -> np.ndarray:
