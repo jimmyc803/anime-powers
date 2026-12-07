@@ -553,6 +553,8 @@ class Rasengan(Power):
 
     def reset(self) -> None:
         self._orbs.clear()
+        if self._t is not None:
+            self.sound.stop_loops(self._t)
         self._t = None
 
     def update(self, hands: list[Hand], frame: np.ndarray, t: float | None = None) -> None:
@@ -587,8 +589,22 @@ class Rasengan(Power):
             orb.observe(None, t)
         for orb in list(self._orbs):
             orb.step(t, dt)
+            self._sounds(orb, t)
             if orb.finished and t - orb.last_seen > 1.0:
                 self._orbs.remove(orb)
+
+    def _sounds(self, orb: "_Orb", t: float) -> None:
+        """A whoosh as it forms, the whir while it's out (higher as it charges),
+        a falling whoosh when you let go."""
+        state, level = orb.fx.state, orb.fx.level
+        heard = getattr(orb, "heard", IDLE)
+        if state != heard:
+            if state == CHARGING and heard in (IDLE, FADING):
+                self.sound.play("charge", t, gain=0.9)
+            elif state == FADING and heard in (CHARGING, ACTIVE):
+                self.sound.play("release", t, gain=0.5 * max(level, 0.4))
+            orb.heard = state
+        self.sound.loop(id(orb), "rasengan_loop", t, gain=1.0 * level, rate=0.8 + 0.25 * level)
 
     def draw(self, frame: np.ndarray) -> None:
         if self._t is None:

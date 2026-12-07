@@ -7,6 +7,7 @@ from abc import ABC, abstractmethod
 
 import numpy as np
 
+from utils.audio import Silent
 from utils.tracker import Hand
 
 
@@ -30,6 +31,9 @@ class Power(ABC):
     name: str = "Unnamed power"
     #: one-line "how to trigger it", shown in debug mode
     hint: str = ""
+    #: sound effects: self.sound.play("poof", t) / self.sound.loop(key, name, t, gain, rate).
+    #: main.py attaches the real engine; tests and previews keep this silent one.
+    sound = Silent()
 
     @abstractmethod
     def update(self, hands: list[Hand], frame: np.ndarray, t: float | None = None) -> None:

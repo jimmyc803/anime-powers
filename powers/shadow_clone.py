@@ -142,6 +142,27 @@ class ShadowCloneRasengan(Power):
     def _go(self, state: str) -> None:
         self.state = state
         self.state_t = 0.0
+        self._sound_for(state)
+
+    def _sound_for(self, state: str) -> None:
+        t = self._t
+        if t is None:
+            return
+        if state == SUMMON:      # the seal locks in, then the smoke bursts
+            self.sound.play("seal", t, gain=0.6)
+            self.sound.play("poof", t, gain=0.5, delay=0.08)
+        elif state == CHARGING:
+            self.sound.play("charge_big", t, gain=1.2)
+        elif state == FULL:
+            self.sound.play("full", t, gain=0.6)
+        elif state == FIZZLE:
+            self.sound.play("fizzle", t, gain=0.8)
+        elif state == SHOT:
+            self.sound.play("fire", t, gain=0.9)
+        elif state == IMPACT:
+            self.sound.play("boom", t, gain=1.0)
+        elif state == DISMISS:
+            self.sound.play("poof", t, gain=0.45)
 
     # -- per-frame logic ------------------------------------------------------
     def update(self, hands: list[Hand], frame: np.ndarray, t: float | None = None) -> None:
@@ -210,6 +231,7 @@ class ShadowCloneRasengan(Power):
             if self.state_t >= TIMING["clone_out_at"] and not self._clone_poofed and self.clone.bbox:
                 self.smoke.burst(self.clone.bbox, count=30, power=0.8, shy_dir=-self.clone.side)
                 self._clone_poofed = True
+                self.sound.play("poof", t, gain=0.35)
             if self.state_t >= TIMING["impact"]:
                 self._finish()
         elif s == DISMISS:
@@ -221,6 +243,9 @@ class ShadowCloneRasengan(Power):
         if self.state not in (SHOT, IMPACT):
             self.ball.step(t, dt, self.state in (CHARGING, FULL))
         self._update_visibility()
+        # The big ball's whir: deeper than the solo Rasengan, until it hits.
+        held = self.ball.level if self.state in (CHARGING, FULL, FIZZLE, SHOT, READY) else 0.0
+        self.sound.loop("big", "rasengan_loop", t, gain=1.2 * held, rate=0.62 + 0.25 * held)
         self.smoke.step(dt)
         self.flash = max(0.0, self.flash - dt / 0.18)
         self.shake_amp *= math.exp(-dt * (5.0 if self.state == IMPACT else 1.0))

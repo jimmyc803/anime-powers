@@ -52,6 +52,11 @@ class Recorder:
             self._writer.write(frame)
         self._written += repeats
 
+    @property
+    def duration(self) -> float:
+        """Length of the clip written so far, in seconds."""
+        return self._written / self.fps
+
     def elapsed(self, t: float) -> float:
         """Seconds since recording started (0 when not recording)."""
         return t - self._t0 if self.active else 0.0

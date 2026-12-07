@@ -27,6 +27,7 @@ at the ball. The real you is always drawn in front of the clone and its smoke.
 | `--clone-mode copy` | Slide the clone sideways instead of mirroring it |
 | `--vision` | Start with the vision overlay on (skeleton + live readout, recorded; `v` toggles) |
 | `--record-true-orientation` | Save recordings un-mirrored (default: mirrored, like the preview) |
+| `--mute` | Start with the speakers muted (`m` toggles; recordings still get sound) |
 | `--swap-handedness` | Flip Left/Right if the palm check is backwards on your setup |
 
 Debug keys: `d` shows the 21 hand points MediaPipe sees, finger states, hold
@@ -68,6 +69,15 @@ webcam frame -> mirror -> HandLandmarker (21 points per hand)
 - **Smoothing** (`utils/smoothing.py`): a One Euro filter on the palm position
   and size. It smooths heavily while your hand is still and very little while
   it moves fast, so there's no jitter and no lag.
+- **Sound** (`utils/sfx.py`, `utils/audio.py`): every effect is synthesized at
+  startup from filtered noise and sine sweeps (no recordings). Powers call
+  `self.sound.play(name, t)` for one-shots and `self.sound.loop(key, name, t, gain,
+  rate)` every frame for held sounds (the Rasengan whir follows its charge level).
+  The calls play live through `sounddevice`; while recording they're also logged,
+  then mixed again offline against the video's clock and muxed in as AAC with the
+  ffmpeg that `imageio-ffmpeg` ships, so the clip's sound is in sync even if the
+  speakers lagged. Listen to a sound on its own with
+  `python -c "from utils.sfx import build_bank; from utils.audio import write_wav; write_wav('poof.wav', build_bank()['poof'])"`.
 - **Glow** (`utils/glow.py`): effects are drawn bright on a black layer, blurred
   (bloom), then *added* onto the frame. The blur runs only on a box around the
   effect, at half resolution.
@@ -93,6 +103,8 @@ utils/glow.py           bloom, additive blit, easing curves
 utils/hud.py            menu, debug overlay, recording indicator (never recorded)
 utils/vision_overlay.py v key: hand skeleton + live readout (recorded)
 utils/recorder.py       mp4 writer that keeps real-time speed
+utils/sfx.py            the sound effects, synthesized (whir, charge, poof, boom...)
+utils/audio.py          plays them live; mixes them into recordings
 utils/synthetic.py      fake hand poses for tests and previews
 tools/preview_power.py  render a power with fake hands: PNGs, mp4, timing
 tools/preview_scene.py  render the Shadow Clone scene over a clip/photo of you
@@ -155,6 +167,9 @@ class Power:
     def readout(self): ...                        # optional: code-style lines for the v overlay (recorded)
     def close(self): ...                          # optional: release models when switching away
 ```
+
+Sound: `self.sound.play("boom", t)` or, every frame, `self.sound.loop("my-key",
+"rasengan_loop", t, gain, rate)`. Add new sounds to `build_bank()` in `utils/sfx.py`.
 
 For a bigger, multi-step power, `powers/shadow_clone.py` is the model to copy:
 a state machine with all timings in one `TIMING` dict, `RasenganFX` reused for

@@ -5,3 +5,6 @@ opencv-contrib-python==5.1.0.95
 numpy>=2.0
 # Monospace text for the vision overlay (v). Already pulled in by MediaPipe; listed so it stays.
 pillow>=10.1
+# Sound effects: live playback, and ffmpeg (bundled) to put the sound into recordings.
+sounddevice>=0.5
+imageio-ffmpeg>=0.5

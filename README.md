@@ -5,8 +5,8 @@ glowing Rasengan appears above it. Make the Shadow Clone hand sign and a copy of
 you pops out of a cloud of smoke, then helps you charge a giant one and fire it
 at the camera.
 
-Every effect is drawn by the code itself: there are no images, clips, logos or
-sounds from any show in here.
+Every effect is drawn by the code itself, and every sound is made by the code
+too: there are no images, clips, logos or sounds from any show in here.
 
 ![demo](docs/demo.gif)
 <!-- Placeholder: record a clip with `r`, then make the GIF with the ffmpeg command in docs/DEVELOPING.md. -->
@@ -125,6 +125,7 @@ while charging, the ball fizzles out and you can start again.
 | `space` | Shadow Clone: skip to the next step |
 | `0` | Shadow Clone: start over |
 | `v` | Show the hand-tracking skeleton and live numbers (these **are** recorded) |
+| `m` | Sound on / off (only your speakers: recordings always get the sound) |
 | `d` | Show the hand-tracking dots and numbers (for fixing problems) |
 | `q` or `Esc` | Quit |
 
@@ -136,6 +137,8 @@ folder inside the project, named with the date and time
 
 - The menu and on-screen instructions are **not** in the recording, only you
   and the effects, so the clip is ready to edit.
+- The sound effects are saved in the video too, in sync with the picture. Muting
+  with `m` only silences your speakers.
 - Want to show the computer vision behind it? Press `v` before recording: the
   dots and lines on your hands and a small live readout (how many hands it sees,
   your gesture, the Rasengan's charge) appear on screen **and** in the video.
@@ -182,6 +185,10 @@ thing for hand tracking to see. Press `space` to skip to the next step.
 **It's slow or choppy:** close other apps, especially ones using the camera.
 You can also start it at a lower resolution:
 `.venv/bin/python main.py --width 960 --height 540`.
+
+**No sound:** check your volume and that `m` shows `sound [on]` in the menu. If
+the terminal says "Sound is off", another app may be holding the speakers;
+recordings still get the sound either way.
 
 **Lots of `INFO:` or `W0000` lines in the terminal when it starts:** that's
 normal, you can ignore them.

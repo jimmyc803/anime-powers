@@ -3,7 +3,8 @@
     python main.py                  # default camera
     python main.py --camera 1       # another camera (e.g. an external webcam)
 
-Keys:  1-9 pick a power   v vision overlay (recorded)   d debug overlay   r start/stop recording
+Keys:  1-9 pick a power   v vision overlay (recorded)   m sound on/off   d debug overlay
+       r start/stop recording
        c debug capture (saves frames + log to debug/)   q / Esc quit
        Powers can use more keys, e.g. Shadow Clone Rasengan: space = next beat, 0 = reset
 """
@@ -18,7 +19,9 @@ import time
 import cv2
 
 from powers import POWERS
+from powers.base import Power
 from utils import hud
+from utils.audio import SoundEngine, add_audio
 from utils.capture import DebugCapture
 from utils.recorder import Recorder
 from utils.smoothing import EMA
@@ -41,6 +44,16 @@ def try_make_power(cls, **options):
     except FileNotFoundError as e:
         print(e, flush=True)
         return None, f"{cls.name}: model missing. Run python scripts/download_models.py"
+
+
+def finish_recording(recorder: Recorder, sound: SoundEngine):
+    """Stop the video and put the clip's sound into it. Returns (path, problem or None)."""
+    duration = recorder.duration
+    path = recorder.stop()
+    samples = sound.stop_capture(duration)
+    if path is None or samples is None or not len(samples):
+        return path, None
+    return path, add_audio(path, samples)
 
 
 def open_camera(index: int, width: int, height: int) -> cv2.VideoCapture:
@@ -81,6 +94,8 @@ def main() -> None:
                          "clothes reads correctly (default: mirrored, exactly like the preview)")
     ap.add_argument("--vision", action="store_true",
                     help="start with the vision overlay on (hand skeleton + live readout, recorded; v toggles)")
+    ap.add_argument("--mute", action="store_true",
+                    help="start with the speakers muted (m toggles); recordings still get sound")
     ap.add_argument("--swap-handedness", action="store_true",
                     help="flip Left/Right if Rasengan triggers on the back of your hand instead of the palm")
     args = ap.parse_args()
@@ -91,6 +106,11 @@ def main() -> None:
     capture = DebugCapture()
     vision = VisionOverlay()
     vision.on = args.vision
+    sound = SoundEngine()
+    sound.muted = args.mute
+    Power.sound = sound  # every power plays its effects through this
+    if sound.problem:
+        print(sound.problem, flush=True)
     if args.capture:
         capture.start()
 
@@ -105,7 +125,7 @@ def main() -> None:
     toast, toast_until = (error or ""), (time.monotonic() + 6.0 if error else 0.0)
 
     cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
-    print("anime-powers running. Keys: 1-9 power, v vision, d debug, r record, c capture, q quit.", flush=True)
+    print("anime-powers running. Keys: 1-9 power, v vision, m sound, d debug, r record, c capture, q quit.", flush=True)
 
     try:
         while True:
@@ -160,7 +180,8 @@ def main() -> None:
                 hud.draw_landmarks(frame, hands)
                 power.draw_debug(frame)
                 hud.draw_debug_text(frame, lines)
-            hud.draw_menu(frame, [p.name for p in POWERS], power_index, debug, capture.active, vision.on)
+            hud.draw_menu(frame, [p.name for p in POWERS], power_index, debug, capture.active, vision.on,
+                          None if sound.problem else not sound.muted)
             prompt = power.prompt()
             if prompt:
                 hud.draw_prompt(frame, prompt)
@@ -178,11 +199,20 @@ def main() -> None:
                 debug = not debug
             elif key == ord("v"):
                 toast, toast_until = ("Vision overlay ON (recorded)" if vision.toggle() else "Vision overlay off"), t + 2.0
+            elif key == ord("m"):
+                sound.muted = not sound.muted
+                toast, toast_until = ("Sound off (still recorded)" if sound.muted else "Sound on"), t + 2.0
             elif key == ord("r"):
-                h, w = frame.shape[:2]
-                recording, path = recorder.toggle((w, h), t)
-                toast = f"Recording: {path.name}" if recording else f"Saved recordings/{path.name}"
-                print(f"Recording to {path}" if recording else f"Saved {path}", flush=True)
+                if recorder.active:
+                    path, problem = finish_recording(recorder, sound)
+                    toast = f"Saved recordings/{path.name}"
+                    print(f"Saved {path}" + (f"\n{problem}" if problem else ""), flush=True)
+                else:
+                    h, w = frame.shape[:2]
+                    path = recorder.start((w, h), t)
+                    sound.start_capture(t)
+                    toast = f"Recording: {path.name}"
+                    print(f"Recording to {path}", flush=True)
                 toast_until = t + 3.0
             elif key == ord("c"):
                 on = capture.toggle()
@@ -196,6 +226,7 @@ def main() -> None:
                     if new_power is None:
                         toast, toast_until = error, t + 6.0
                     else:
+                        sound.stop_loops(t)
                         power.close()
                         power, power_index = new_power, i
                         toast, toast_until = POWERS[i].name, t + 1.5
@@ -206,9 +237,10 @@ def main() -> None:
                 break
     finally:
         capture.stop()
-        saved = recorder.stop()
+        saved, problem = finish_recording(recorder, sound)
         if saved:
-            print(f"Saved {saved}", flush=True)
+            print(f"Saved {saved}" + (f"\n{problem}" if problem else ""), flush=True)
+        sound.close()
         power.close()
         tracker.close()
         cap.release()
