@@ -510,6 +510,13 @@ class _Orb:
             cv2.ellipse(frame, (cx, cy), (r + 8, r + 8), -90, 0, 360 * p, (0, 255, 255), 3, cv2.LINE_AA)
 
 
+def after_forming(form_len: float, form_t: float | None, t: float, overlap: float = 0.35) -> float:
+    """0 while a forming sound is playing, rising to 1 over its last `overlap` seconds."""
+    if form_t is None or form_len <= 0:
+        return 1.0
+    return float(np.clip((t - form_t - (form_len - overlap)) / overlap, 0.0, 1.0))
+
+
 class Rasengan(Power):
     name = "Rasengan"
     hint = "Rasengan: open palm turned up, hold ~0.5 s; close it or turn it to release"
@@ -594,17 +601,23 @@ class Rasengan(Power):
                 self._orbs.remove(orb)
 
     def _sounds(self, orb: "_Orb", t: float) -> None:
-        """A whoosh as it forms, the whir while it's out (higher as it charges),
-        a falling whoosh when you let go."""
+        """The forming sound as it appears, then the whir while it's out, a falling
+        whoosh when you let go. The whir waits for the forming sound to finish
+        (it can be a few seconds long if it's your own file in sounds/)."""
         state, level = orb.fx.state, orb.fx.level
         heard = getattr(orb, "heard", IDLE)
+        form_key = ("form", id(orb))
         if state != heard:
             if state == CHARGING and heard in (IDLE, FADING):
-                self.sound.play("charge", t, gain=0.9)
+                self.sound.play("charge", t, gain=0.9, key=form_key)
+                orb.form_t = t
             elif state == FADING and heard in (CHARGING, ACTIVE):
+                self.sound.cut(form_key, t)
+                orb.form_t = None
                 self.sound.play("release", t, gain=0.5 * max(level, 0.4))
             orb.heard = state
-        self.sound.loop(id(orb), "rasengan_loop", t, gain=1.0 * level, rate=0.8 + 0.25 * level)
+        whir = level * after_forming(self.sound.length("charge"), getattr(orb, "form_t", None), t)
+        self.sound.loop(id(orb), "rasengan_loop", t, gain=whir, rate=0.85 + 0.15 * level)
 
     def draw(self, frame: np.ndarray) -> None:
         if self._t is None:

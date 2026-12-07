@@ -21,7 +21,7 @@ import numpy as np
 
 from powers.base import Power
 from powers.rasengan import ACTIVE as BALL_ACTIVE
-from powers.rasengan import RasenganFX
+from powers.rasengan import RasenganFX, after_forming
 from utils import fx
 from utils.clone import CloneCompositor
 from utils.gestures import HoldTrigger, ThrustDetector, bob, distance, float_point, read_palm, read_shadow_clone_sign
@@ -148,11 +148,16 @@ class ShadowCloneRasengan(Power):
         t = self._t
         if t is None:
             return
+        if state != CHARGING and getattr(self, "_form_t", None) is not None:
+            if state != FULL or t - self._form_t < self.sound.length("charge_big") - 0.35:
+                self.sound.cut("form-big", t)  # let go, fizzled or skipped: stop the build-up
+            self._form_t = None
         if state == SUMMON:      # the seal locks in, then the smoke bursts
             self.sound.play("seal", t, gain=0.6)
             self.sound.play("poof", t, gain=0.5, delay=0.08)
         elif state == CHARGING:
-            self.sound.play("charge_big", t, gain=1.2)
+            self.sound.play("charge_big", t, gain=1.2, key="form-big")
+            self._form_t = t
         elif state == FULL:
             self.sound.play("full", t, gain=0.6)
         elif state == FIZZLE:
@@ -245,7 +250,8 @@ class ShadowCloneRasengan(Power):
         self._update_visibility()
         # The big ball's whir: deeper than the solo Rasengan, until it hits.
         held = self.ball.level if self.state in (CHARGING, FULL, FIZZLE, SHOT, READY) else 0.0
-        self.sound.loop("big", "rasengan_loop", t, gain=1.2 * held, rate=0.62 + 0.25 * held)
+        held *= after_forming(self.sound.length("charge_big"), getattr(self, "_form_t", None), t)
+        self.sound.loop("big", "rasengan_loop", t, gain=1.2 * held, rate=0.8 + 0.12 * held)
         self.smoke.step(dt)
         self.flash = max(0.0, self.flash - dt / 0.18)
         self.shake_amp *= math.exp(-dt * (5.0 if self.state == IMPACT else 1.0))

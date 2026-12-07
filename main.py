@@ -111,6 +111,8 @@ def main() -> None:
     Power.sound = sound  # every power plays its effects through this
     if sound.problem:
         print(sound.problem, flush=True)
+    if sound.user_sounds:
+        print("Using your sounds from sounds/: " + ", ".join(sound.user_sounds), flush=True)
     if args.capture:
         capture.start()
 

@@ -186,6 +186,9 @@ thing for hand tracking to see. Press `space` to skip to the next step.
 You can also start it at a lower resolution:
 `.venv/bin/python main.py --width 960 --height 540`.
 
+**Want different sounds?** Drop your own audio files into the `sounds` folder;
+[sounds/README.md](sounds/README.md) lists the names. They stay on your computer.
+
 **No sound:** check your volume and that `m` shows `sound [on]` in the menu. If
 the terminal says "Sound is off", another app may be holding the speakers;
 recordings still get the sound either way.

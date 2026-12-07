@@ -15,6 +15,9 @@ The same calls drive two mixers:
 
 If there are no speakers (or sounddevice isn't installed) it runs silently and
 recordings still get their sound.
+
+Your own sounds: put audio files in sounds/ (kept out of git) and they replace the
+built-in ones at startup. See sounds/README.md for the names.
 """
 
 from __future__ import annotations
@@ -29,9 +32,86 @@ import numpy as np
 
 from utils.sfx import SR, build_bank
 
+SOUNDS_DIR = Path(__file__).resolve().parent.parent / "sounds"
+AUDIO_EXTS = (".wav", ".mp3", ".m4a", ".aac", ".ogg", ".flac")
+LOOP_FROM_S = 1.2      # the held whir loops the last this-many seconds of rasengan.*
+LOOP_XFADE_S = 0.15
 BLOCK = 441          # offline mixing step: 10 ms
+STOP_FADE_S = 0.12   # a stopped one-shot fades out over this long
 GAIN_SLEW_S = 0.05   # held sounds glide to a new volume (time constant ~50 ms, no zipper noise)
 MASTER = 0.9
+
+
+def decode(path: Path) -> np.ndarray | None:
+    """Any audio file -> float32 mono at SR (via ffmpeg). None if it can't be read."""
+    exe = ffmpeg_exe()
+    if exe is None:
+        return None
+    cmd = [exe, "-v", "error", "-i", str(path), "-ac", "1", "-ar", str(SR), "-f", "f32le", "-"]
+    try:
+        raw = subprocess.run(cmd, check=True, capture_output=True, timeout=30).stdout
+    except (subprocess.SubprocessError, OSError):
+        return None
+    x = np.frombuffer(raw, np.float32).copy()
+    if len(x) < SR // 20 or not np.isfinite(x).all():
+        return None
+    return x * (0.9 / max(1e-6, float(np.abs(x).max())))
+
+
+def make_loop(x: np.ndarray, length_s: float = LOOP_FROM_S, xfade_s: float = LOOP_XFADE_S) -> np.ndarray:
+    """A seamless loop from the end of a sound: its last `length_s` seconds, with
+    the seam crossfaded (equal power) so it repeats without a click."""
+    n, f = int(length_s * SR), int(xfade_s * SR)
+    n = min(n, len(x) - f)
+    if n <= f:
+        return x.astype(np.float32)
+    seg = x[len(x) - n - f:]
+    body = seg[f:f + n].copy()
+    u = np.linspace(0, 1, f, dtype=np.float32)
+    body[-f:] = body[-f:] * np.cos(u * np.pi / 2) + seg[:f] * np.sin(u * np.pi / 2)
+    return body.astype(np.float32)
+
+
+def _active_rms(x: np.ndarray) -> float:
+    """Loudness of the part that's actually sounding (ignores silence and tails)."""
+    a = np.abs(x)
+    loud = x[a > 0.1 * a.max()] if a.max() > 0 else x
+    return float(np.sqrt(np.mean(loud ** 2))) if len(loud) else 0.0
+
+
+def _match_loudness(x: np.ndarray, like: np.ndarray) -> np.ndarray:
+    """Scale x to sound as loud as the built-in sound it replaces. Peaks may go a
+    little over 1: the mixer's soft limiter rounds them off."""
+    target, have = _active_rms(like), _active_rms(x)
+    if target <= 0 or have <= 0:
+        return x
+    return x * min(target / have, 1.6 / float(np.abs(x).max()))
+
+
+def load_user_sounds(bank: dict[str, np.ndarray], folder: Path = SOUNDS_DIR) -> list[str]:
+    """Replace built-in sounds with files from `folder`. A file named after a sound
+    (poof.wav, boom.mp3, ...) replaces it; rasengan.* is special: it becomes the
+    forming sound for both balls *and*, looped, the held whir. Returns what was used."""
+    used = []
+    if not Path(folder).is_dir():
+        return used
+    for path in sorted(Path(folder).iterdir()):
+        if path.suffix.lower() not in AUDIO_EXTS:
+            continue
+        slot = path.stem.lower()
+        if slot != "rasengan" and slot not in bank:
+            continue
+        x = decode(path)
+        if x is None:
+            print(f"Couldn't read sounds/{path.name}; using the built-in sound.", flush=True)
+            continue
+        if slot == "rasengan":
+            bank["charge"] = bank["charge_big"] = x.astype(np.float32)
+            bank["rasengan_loop"] = make_loop(x)
+        else:
+            bank[slot] = _match_loudness(x, bank[slot]).astype(np.float32)
+        used.append(path.name)
+    return used
 
 
 class Mixer:
@@ -39,13 +119,18 @@ class Mixer:
 
     def __init__(self, bank: dict[str, np.ndarray]) -> None:
         self.bank = bank
-        self.shots: list[list] = []              # [buffer, position, gain]
+        self.shots: list[dict] = []              # buf, pos, gain, key, fade (samples left, or None)
         self.loops: dict[object, dict] = {}      # key -> buffer, phase, gain, target, rate
 
     def apply(self, ev: tuple) -> None:
         kind, name, key, gain, rate, delay = ev
         if kind == "play":
-            self.shots.append([self.bank[name], -int(delay * SR), gain])
+            self.shots.append({"buf": self.bank[name], "pos": -int(delay * SR), "gain": gain,
+                               "key": key, "fade": None})
+        elif kind == "cut":
+            for shot in self.shots:
+                if shot["key"] == key and shot["fade"] is None:
+                    shot["fade"] = int(STOP_FADE_S * SR)
         elif kind == "loop":
             lp = self.loops.get(key)
             if lp is None:
@@ -57,14 +142,20 @@ class Mixer:
 
     def render(self, n: int) -> np.ndarray:
         out = np.zeros(n, np.float32)
+        fade_total = int(STOP_FADE_S * SR)
         for shot in self.shots:
-            buf, pos, gain = shot
+            buf, pos = shot["buf"], shot["pos"]
             start = max(0, -pos)                 # still waiting for a delayed start
             if start < n:
-                src = buf[max(0, pos):max(0, pos) + n - start]
-                out[start:start + len(src)] += gain * src
-            shot[1] = pos + n
-        self.shots = [s for s in self.shots if s[1] < len(s[0])]
+                src = buf[max(0, pos):max(0, pos) + n - start] * shot["gain"]
+                if shot["fade"] is not None:
+                    ramp = (shot["fade"] - np.arange(len(src))) / fade_total
+                    src = src * np.clip(ramp, 0, 1).astype(np.float32)
+                out[start:start + len(src)] += src
+            shot["pos"] = pos + n
+            if shot["fade"] is not None:
+                shot["fade"] -= n
+        self.shots = [s for s in self.shots if s["pos"] < len(s["buf"]) and (s["fade"] is None or s["fade"] > 0)]
 
         step = min(1.0, n / (GAIN_SLEW_S * SR))
         for key in list(self.loops):
@@ -90,14 +181,17 @@ class Mixer:
 class Silent:
     """What a power has when no engine is attached (tests, previews)."""
 
-    def play(self, name, t, gain=1.0, delay=0.0) -> None: ...
+    def play(self, name, t, gain=1.0, delay=0.0, key=None) -> None: ...
+    def cut(self, key, t) -> None: ...
     def loop(self, key, name, t, gain, rate=1.0) -> None: ...
     def stop_loops(self, t) -> None: ...
+    def length(self, name) -> float: return 0.0
 
 
 class SoundEngine(Silent):
-    def __init__(self, live: bool = True) -> None:
+    def __init__(self, live: bool = True, user_sounds: Path | None = SOUNDS_DIR) -> None:
         self.bank = build_bank()
+        self.user_sounds = load_user_sounds(self.bank, user_sounds) if user_sounds else []
         self.muted = False
         self._lock = threading.Lock()
         self._queue: list[tuple] = []
@@ -118,8 +212,17 @@ class SoundEngine(Silent):
                 self.problem = f"Sound is off ({e.__class__.__name__}: {e}). Recordings still get sound."
 
     # -- what powers call ---------------------------------------------------
-    def play(self, name: str, t: float, gain: float = 1.0, delay: float = 0.0) -> None:
-        self._event(t, ("play", name, None, gain, 1.0, delay))
+    def length(self, name: str) -> float:
+        """Seconds; lets a power hold back its whir until a forming sound is done."""
+        buf = self.bank.get(name)
+        return 0.0 if buf is None else len(buf) / SR
+
+    def play(self, name: str, t: float, gain: float = 1.0, delay: float = 0.0, key=None) -> None:
+        self._event(t, ("play", name, key, gain, 1.0, delay))
+
+    def cut(self, key, t: float) -> None:
+        """Fade out a one-shot started with play(..., key=key), e.g. a charge you let go of."""
+        self._event(t, ("cut", None, key, 0.0, 1.0, 0.0))
 
     def loop(self, key, name: str, t: float, gain: float, rate: float = 1.0) -> None:
         self._event(t, ("loop", name, key, float(gain), float(rate), 0.0))

@@ -105,6 +105,7 @@ utils/vision_overlay.py v key: hand skeleton + live readout (recorded)
 utils/recorder.py       mp4 writer that keeps real-time speed
 utils/sfx.py            the sound effects, synthesized (whir, charge, poof, boom...)
 utils/audio.py          plays them live; mixes them into recordings
+sounds/                 your own sound files (git-ignored), see sounds/README.md
 utils/synthetic.py      fake hand poses for tests and previews
 tools/preview_power.py  render a power with fake hands: PNGs, mp4, timing
 tools/preview_scene.py  render the Shadow Clone scene over a clip/photo of you
