@@ -24,4 +24,4 @@ echo "Using $($PY --version)"
 
 echo
 echo "Setup done. Start it with:"
-echo "  source .venv/bin/activate && python main.py"
+echo "  .venv/bin/python main.py"
