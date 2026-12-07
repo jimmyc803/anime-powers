@@ -269,10 +269,13 @@ for the charge-up and fade.
 
 ## Making the demo GIF
 
-Record with `r`, then:
+Record with `r`, then pick the seconds you want (`-ss` start, `-t` length) and run:
 
 ```bash
-ffmpeg -i recordings/<your-clip>.mp4 \
-  -vf "fps=15,scale=640:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse" \
+ffmpeg -ss 4.3 -t 9 -i recordings/<your-clip>.mp4 \
+  -vf "fps=15,scale=640:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff:max_colors=200[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" \
   -loop 0 docs/demo.gif
 ```
+
+Keep it under about 8 MB so GitHub shows it on the front page. Lower `fps` or the
+width if it comes out bigger.

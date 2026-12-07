@@ -1,4 +1,4 @@
-"""Shadow Clone Rasengan: the reel-01 scene.
+"""Shadow Clone Rasengan: the full scene.
 
 Make the Shadow Clone seal -> a clone of you pops out of a smoke cloud beside you
 -> hold your palm out toward it and it helps you charge a big Rasengan -> thrust
