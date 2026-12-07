@@ -51,6 +51,11 @@ FACING_THRESHOLD = 0.28
 # How much an upturned palm counts. Weighting "toward the camera" in as well keeps a
 # palm-down hand that is tilted away from the camera (back showing) out.
 UP_TOWARD_MIX = 0.5
+# Rasengan only: how far the palm must point at the ceiling (the "up" part of the palm
+# direction, 1 = straight up, 0 = sideways/toward the camera). 0.5 is about 30 degrees
+# above level. Measured: palms held up as if holding a ball scored >= 0.58 (86 of 90);
+# palms facing the camera scored about -0.1.
+PALM_UP_THRESHOLD = 0.5
 
 
 def distance(a: np.ndarray, b: np.ndarray) -> float:
@@ -135,6 +140,12 @@ def palm_normal(hand: Hand) -> np.ndarray:
     return -c if hand.handedness == "Right" else c
 
 
+def palm_up_score(hand: Hand) -> float:
+    """How much the palm points at the ceiling: 1 straight up, about 0 when it faces
+    the camera or the side, negative when it faces down."""
+    return -float(palm_normal(hand)[1])  # screen y grows downward
+
+
 def palm_facing_score(hand: Hand) -> float:
     """Positive when the palm is showing: facing the camera *or* turned up (the way
     you'd hold a ball). Negative when the back of the hand shows or the palm faces down.
@@ -157,9 +168,15 @@ class PalmReading:
     fingers: dict[str, bool]  # index/middle/ring/pinky/thumb -> extended?
     facing: float             # palm_facing_score: > 0 when the palm shows (forward or up)
     is_open: bool             # all four fingers extended and the palm showing
+    up: float = 0.0           # palm_up_score: 1 = palm to the ceiling, ~0 = facing the camera
     curl_z: float = 0.0       # see fingertip_depth_score; candidate palm-vs-back cue
     hold_point: np.ndarray | None = None  # where a held ball sits: palm center, nudged toward the knuckles
     points: np.ndarray | None = None      # the hand's 21 landmarks (pixels), for finger occlusion
+
+    @property
+    def is_palm_up(self) -> bool:
+        """Open and turned up, the way you'd hold a ball (not just facing the camera)."""
+        return self.is_open and self.up > PALM_UP_THRESHOLD
 
     @property
     def extended_count(self) -> int:
@@ -195,6 +212,7 @@ def read_palm(hand: Hand) -> PalmReading:
         fingers=fingers,
         facing=facing,
         is_open=four_out and facing > FACING_THRESHOLD,
+        up=palm_up_score(hand),
         curl_z=fingertip_depth_score(hand),
         hold_point=hold_point(hand),
         points=hand.points,

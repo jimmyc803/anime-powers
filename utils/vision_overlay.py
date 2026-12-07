@@ -16,7 +16,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from utils.gestures import palm_normal, read_palm
+from utils.gestures import read_palm
 from utils.hud import HAND_CONNECTIONS
 from utils.tracker import Hand
 
@@ -49,8 +49,7 @@ def mirror_hands(hands: list[Hand], width: int) -> list[Hand]:
 def describe_gesture(hand: Hand) -> str:
     r = read_palm(hand)
     if r.is_open:
-        n = palm_normal(hand)
-        return "open palm (up)" if -n[1] > -n[2] else "open palm (camera)"
+        return "open palm (up)" if r.is_palm_up else "open palm (camera)"
     out = [name for name in ("index", "middle", "ring", "pinky") if r.fingers[name]]
     if not out:
         return "fist"

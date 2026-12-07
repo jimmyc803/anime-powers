@@ -47,7 +47,7 @@ def hands_at(t: float, size: float):
     if t < 0.3:
         return [], "no hand"
     if t < 3.2:
-        return [make_hand(OPEN_PALM, (cx, cy), size, angle_deg=8 * math.sin(t))], "open palm"
+        return [make_hand(OPEN_PALM, (cx, cy), size, angle_deg=8 * math.sin(t), tilt_up_deg=60)], "palm up"
     if t < 4.2:
         return [make_hand(FIST, (cx, cy), size)], "fist"
     return [], "no hand"

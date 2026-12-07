@@ -87,11 +87,11 @@ one is on.
 
 ### 1 · Rasengan
 
-1. Hold one hand up with the palm facing up (like you're holding a ball) or
-   facing the camera, fingers open.
+1. Hold one hand out with the palm turned up, like you're holding a ball,
+   fingers open. (A palm just facing the camera, like a wave, doesn't count.)
 2. Keep it still for about half a second. The ball charges up and floats just
    above your fingertips.
-3. Close your hand to make it fade away.
+3. Close your hand, or turn it away, to make it fade.
 
 Works with both hands at once.
 

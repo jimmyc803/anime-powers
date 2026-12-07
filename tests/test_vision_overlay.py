@@ -41,12 +41,12 @@ def test_readout_stays_inside_the_reel_crop():
 
 def test_draw_with_no_hands_and_tiny_frames():
     for shape in [(H, W, 3), (240, 320, 3), (40, 60, 3)]:
-        VisionOverlay().draw(np.zeros(shape, np.uint8), [], ["> rasengan: waiting for open palm"])
+        VisionOverlay().draw(np.zeros(shape, np.uint8), [], ["> rasengan: waiting for palm up"])
 
 
 def test_power_readouts():
     r = Rasengan(seed=1, hand_layer=False)
-    assert r.readout() == ["> rasengan: waiting for open palm"]
+    assert r.readout() == ["> rasengan: waiting for palm up"]
     scene = make_scene()
     assert scene.readout()[0] == "> jutsu.state = idle"
 
@@ -59,3 +59,14 @@ def test_readout_is_capped_and_keeps_power_lines():
     power = ["> jutsu.state = charging", "> clone.opacity = 1.00", "> rasengan.charge = 0.72"]
     ov.draw(np.zeros((H, W, 3), np.uint8), hands, power)
     assert len(seen) == 5 and seen[-3:] == power and seen[0].startswith("> hands detected: 2")
+
+
+def test_rasengan_ignores_a_palm_facing_the_camera():
+    def run(hand):
+        r = Rasengan(seed=1, hand_layer=False)
+        for k in range(40):
+            r.update([hand], np.zeros((H, W, 3), np.uint8), 10 + k / 30)
+        return r.readout()[0]
+
+    assert run(make_hand(OPEN_PALM, (640, 400), 120)) == "> rasengan: waiting for palm up"
+    assert run(make_hand(OPEN_PALM, (640, 400), 120, tilt_up_deg=60)).endswith("charge = 1.00")

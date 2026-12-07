@@ -70,6 +70,7 @@ def make_hand(
     angle_deg: float = 0.0,
     handedness: str = "Right",
     back_of_hand: bool = False,
+    tilt_up_deg: float = 0.0,
 ) -> Hand:
     """Build a Hand from a pose.
 
@@ -78,6 +79,8 @@ def make_hand(
     handedness:   "Left" mirrors the pose horizontally (a left palm looks like a
                   flipped right palm)
     back_of_hand: also mirror, keeping the label: you're now looking at the back.
+    tilt_up_deg:  turn the palm from facing the camera toward the ceiling (fingers
+                  lean away from the camera), like holding a ball. 90 = flat palm up.
     """
     pts = np.array(pose, dtype=np.float32)
     mirror = (handedness == "Left") != back_of_hand
@@ -92,4 +95,11 @@ def make_hand(
     pts += np.array(center, dtype=np.float32) - palm
     out = np.zeros((21, 3), dtype=np.float32)
     out[:, :2] = pts
+    if tilt_up_deg:
+        # Rotate about the horizontal axis through the palm: points above the palm
+        # (the fingers) move away from the camera and look shorter on screen.
+        f = math.radians(tilt_up_deg)
+        dy = out[:, 1] - center[1]
+        out[:, 1] = center[1] + dy * math.cos(f)
+        out[:, 2] = -dy * math.sin(f)
     return Hand(points=out, handedness=handedness, score=0.98)

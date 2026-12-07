@@ -35,15 +35,15 @@ tracker sees to `debug/`. If the Shadow Clone seal doesn't register, the `d` pan
 shows `sign: sword YY angle 90 gap 0.10`: both hands need `Y` (index + middle out,
 ring + pinky curled), the angle needs to be 55–125°, and the gap small. If the
 Rasengan never triggers, it shows `fingers TIMRP` (T thumb, I index, M middle,
-R ring, P pinky; `.` = curled), `facing` and `open`: you need I, M, R and P shown,
-`facing` above `+0.28` (palm up or toward the camera), and a steady hand for half
-a second.
+R ring, P pinky; `.` = curled), `up` and `palm-up`: you need I, M, R and P shown,
+`up` above `+0.50` (palm turned toward the ceiling; a palm that only faces the
+camera reads about `0`), and a steady hand for half a second.
 
 ## How it works
 
 ```
 webcam frame -> mirror -> HandLandmarker (21 points per hand)
-             -> gestures (open palm? palm facing camera?) -> hold timer
+             -> gestures (open palm? palm turned up?) -> hold timer
              -> power.update() -> power.draw() -> record -> HUD -> window
 ```
 
@@ -55,7 +55,9 @@ webcam frame -> mirror -> HandLandmarker (21 points per hand)
   farther from the wrist than its middle joint, measured in 3D (MediaPipe's depth
   estimate), so fingers pointing at the camera still count. "Palm showing" uses the
   3D direction out of the palm (cross product of wrist→index-knuckle and
-  wrist→pinky-knuckle, signed by handedness): toward the camera or up both count.
+  wrist→pinky-knuckle, signed by handedness): toward the camera or up both count
+  as "showing". Rasengan also needs it turned up (`PALM_UP_THRESHOLD`), so a wave
+  or a "stop" hand doesn't set it off.
   Both use *ratios* and directions, so they work at any distance from the camera.
 - **Layering** (`utils/occlusion.py`): back to front, you → the ball → your hand.
   The hand's pixels are copied before the ball is drawn and pasted back through

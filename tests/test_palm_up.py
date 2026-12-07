@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from utils.gestures import FACING_THRESHOLD, read_palm
+from utils.synthetic import OPEN_PALM, make_hand
 from utils.tracker import Hand
 
 SAMPLES = json.loads((Path(__file__).parent / "fixtures" / "palm_up_samples.json").read_text())
@@ -37,3 +38,15 @@ def test_upturned_palms_count_as_open():
 def test_backs_of_hands_still_rejected():
     backs = [s for s in SAMPLES if s["truth"] == "back"]
     assert sum(reading(s).facing > FACING_THRESHOLD for s in backs) == 0
+
+
+def test_rasengan_needs_the_palm_turned_up():
+    """Held up like a ball: yes. Just facing the camera (a wave, a "stop"): no."""
+    palms = [reading(s) for s in SAMPLES if s["truth"] == "palm"]
+    upturned = [r for r in palms if r.facing > FACING_THRESHOLD and r.up > 0.55]
+    facing_camera = [r for r in palms if r.up < 0.1]
+    assert len(upturned) >= 85 and all(r.is_palm_up for r in upturned)
+    assert facing_camera and not any(r.is_palm_up for r in facing_camera)
+    for hand in ("Left", "Right"):
+        assert not read_palm(make_hand(OPEN_PALM, handedness=hand)).is_palm_up
+        assert read_palm(make_hand(OPEN_PALM, handedness=hand, tilt_up_deg=60)).is_palm_up

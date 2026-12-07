@@ -1,6 +1,6 @@
 """Rasengan: a spinning ball of blue-white energy held in your palm.
 
-Trigger: open palm facing the camera, held ~0.5 s. Close your hand to let it fade.
+Trigger: open palm turned up (like holding a ball), held ~0.5 s. Close your hand to let it fade.
 Works with both hands at once (one ball per hand).
 
 How it's drawn (all procedural, see utils/glow.py for the blending idea):
@@ -443,7 +443,7 @@ class _Orb:
 
     def observe(self, reading: PalmReading | None, t: float) -> None:
         self.reading = reading
-        self.trigger.update(reading is not None and reading.is_open, t)
+        self.trigger.update(reading is not None and reading.is_palm_up, t)
         if reading is None:
             return
         if t - self.last_seen > 0.4:  # hand came back after a gap: don't glide from the old spot
@@ -494,8 +494,8 @@ class _Orb:
             return f"{label}: not seen  [{self.state}]"
         fingers = "".join(ch if rd.fingers[name] else "." for ch, name in
                           zip("TIMRP", ("thumb", "index", "middle", "ring", "pinky")))
-        return (f"{label}: fingers {fingers}  facing {rd.facing:+.2f}  depth {rd.curl_z:+.2f}  "
-                f"open {'YES' if rd.is_open else 'no '}  hold {self.trigger.progress:4.0%}  "
+        return (f"{label}: fingers {fingers}  facing {rd.facing:+.2f}  up {rd.up:+.2f}  depth {rd.curl_z:+.2f}  "
+                f"palm-up {'YES' if rd.is_palm_up else 'no '}  hold {self.trigger.progress:4.0%}  "
                 f"[{self.state}]")
 
     def draw_debug(self, frame: np.ndarray) -> None:
@@ -512,7 +512,7 @@ class _Orb:
 
 class Rasengan(Power):
     name = "Rasengan"
-    hint = "Rasengan: open palm up or toward the camera, hold ~0.5 s; close it to release"
+    hint = "Rasengan: open palm turned up, hold ~0.5 s; close it or turn it to release"
 
     def __init__(self, seed: int | None = None, segmenter=None, hand_layer: bool = True) -> None:
         self.rng = np.random.default_rng(seed)
@@ -610,7 +610,7 @@ class Rasengan(Power):
                 lines.append(f"> rasengan[{name}].charge = {orb.fx.level:.2f}")
             elif orb.trigger.progress > 0:
                 lines.append(f"> rasengan[{name}]: holding {orb.trigger.progress:.0%}")
-        return lines or ["> rasengan: waiting for open palm"]
+        return lines or ["> rasengan: waiting for palm up"]
 
     def draw_debug(self, frame: np.ndarray) -> None:
         for orb in self._orbs:
