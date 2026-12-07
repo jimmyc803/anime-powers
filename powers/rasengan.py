@@ -37,6 +37,7 @@ from utils.glow import blit_additive, bloom, darken_under, ease_out_back, ease_o
 from utils.occlusion import grab_hand, restore_hand
 from utils.smoothing import OneEuroFilter
 from utils.tracker import Hand
+from utils.trail import WindTrail
 
 # ---- tuning knobs ---------------------------------------------------------
 HOLD_S = 0.5            # how long the palm must be held open to trigger
@@ -46,6 +47,10 @@ RADIUS_PER_HAND = 0.62  # ball radius as a fraction of hand size (wrist -> middl
 SPIN = 11.0             # swirl speed, radians per second
 SHADOW = 0.45           # how much to dim the background under the ball (helps on bright walls)
 LABEL_STICKINESS = 0.97 # 0..1: how hard a tracked hand holds on to its Left/Right label
+
+# Color grade applied to everything the ball draws, as BGR gains: keeps it blue
+# instead of white-hot at full charge (white reads as a blur at Reel size).
+TINT = (1.0, 0.82, 0.45)
 
 # Colors as BGR (OpenCV order).
 STREAK = (255, 245, 215)  # near-white with a cyan tint
@@ -105,7 +110,8 @@ def _reference_sprite() -> np.ndarray:
     b = aura * 1.00 + body * 1.00 + rim * 1.00 + core * 1.00
     g = aura * 0.45 + body * 0.72 + rim * 0.90 + core * 1.00
     r = aura * 0.12 + body * 0.30 + rim * 0.75 + core * 0.95
-    return np.clip(np.stack([b, g, r], axis=-1) * 255, 0, 255).astype(np.uint8)
+    tinted = np.stack([b * TINT[0], g * TINT[1], r * TINT[2]], axis=-1)
+    return np.clip(tinted * 255, 0, 255).astype(np.uint8)
 
 
 class _Particles:
@@ -341,6 +347,7 @@ class RasenganFX:
                        scale_color((255, 250, 235), self.flash), max(1, int(1 + 4 * self.flash)), cv2.LINE_AA, 4)
         self.particles.draw(layer, c, unit)
         layer = bloom(layer, sigma=max(2.0, R * 0.08), strength=1.4)
+        layer = cv2.multiply(layer, (*TINT, 0.0))
         frame[y0:y1, x0:x1] = cv2.add(frame[y0:y1, x0:x1], layer)
 
     def _ribbon_outer(self) -> float:
@@ -408,6 +415,7 @@ class _Orb:
         self.last_seen = -1e9
         self.label_vote: float | None = None
         self.fx = RasenganFX(rng)
+        self.trail = WindTrail(rng)
 
     @property
     def state(self) -> str:
@@ -470,7 +478,14 @@ class _Orb:
         # Layers, back to front: you -> the ball -> your hand (only while it's seen).
         points = self.reading.points if self.reading is not None else None
         grab = grab_hand(frame, points, self.size) if self.fx.level > 0 else None
-        self.fx.draw(frame, self.ball_center(t), self.size * RADIUS_PER_HAND, t)
+        center = self.ball_center(t)
+        radius = self.size * RADIUS_PER_HAND
+        if self.fx.level > 0 and center is not None:
+            self.trail.push(t, center)
+            self.trail.draw(frame, t, radius, strength=self.fx.level)
+        else:
+            self.trail.clear()
+        self.fx.draw(frame, center, radius, t)
         restore_hand(frame, grab, points, self.size, skin=skin)
 
     def debug_line(self, label: str) -> str:

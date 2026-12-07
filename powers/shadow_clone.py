@@ -30,6 +30,7 @@ from utils.smoke import SmokePoof
 from utils.occlusion import grab_hand, restore_hand
 from utils.smoothing import OneEuroFilter
 from utils.tracker import Hand
+from utils.trail import WindTrail
 
 IDLE, SUMMON, READY, CHARGING, FULL, FIZZLE, SHOT, IMPACT, DISMISS = (
     "idle", "summon", "ready", "charging", "full", "fizzle", "shot", "impact", "dismiss")
@@ -71,6 +72,7 @@ class ShadowCloneRasengan(Power):
         self.clone = CloneCompositor(delay_s=0.25, mode=clone_mode)
         self.smoke = SmokePoof(self.rng)
         self.ball = RasenganFX(self.rng, streaks=42, ribbons=6, charge_s=TIMING["charge"], fade_s=0.5, thin=True)
+        self.trail = WindTrail(self.rng, streaks=34)
         self.sign_trigger = HoldTrigger(hold_s=TIMING["sign_hold"], release_s=0.2, grace_s=0.12)
         self.palm_trigger = HoldTrigger(hold_s=TIMING["palm_hold"], release_s=0.25, grace_s=0.12)
         self.thrust = ThrustDetector(window_s=0.3, growth=1.3)
@@ -347,9 +349,14 @@ class ShadowCloneRasengan(Power):
                     fx.energy_stream(frame, ch, self.ball_center, t, strength, strands=3, seed=i + 1,
                                      width=max(2.0, self.ball_size * 0.035))
 
-        # 3. The ball in your palm.
+        # 3. The ball above your hand, with a wind trail when it moves.
         if s in (CHARGING, FULL, FIZZLE, READY) and self.ball_center is not None:
-            self.ball.draw(frame, self.ball_center, self.ball_size * BALL_PER_HAND, t)
+            radius = self.ball_size * BALL_PER_HAND
+            self.trail.push(t, self.ball_center)
+            self.trail.draw(frame, t, radius, strength=self.ball.level)
+            self.ball.draw(frame, self.ball_center, radius, t)
+        else:
+            self.trail.clear()
         restore_hand(frame, grab, self.palm_points, self.ball_size, skin=self.skin)
 
         # 4. Smoke around the clone (behind you, like the clone), plus a flash inside it.
