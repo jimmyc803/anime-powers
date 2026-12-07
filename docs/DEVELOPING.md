@@ -25,7 +25,7 @@ at the ball. The real you is always drawn in front of the clone and its smoke.
 | `--width 960 --height 540` | Camera resolution (default 1280x720) |
 | `--capture` | Start with debug capture on (frames + log saved to `debug/`) |
 | `--clone-mode copy` | Slide the clone sideways instead of mirroring it |
-| `--record-mirrored` | Save recordings mirrored, like the preview |
+| `--record-true-orientation` | Save recordings un-mirrored (default: mirrored, like the preview) |
 | `--swap-handedness` | Flip Left/Right if the palm check is backwards on your setup |
 
 Debug keys: `d` shows the 21 hand points MediaPipe sees, finger states, hold

@@ -135,8 +135,9 @@ folder inside the project, named with the date and time
 
 - The menu and on-screen instructions are **not** in the recording, only you
   and the effects, so the clip is ready to edit.
-- The preview on screen is mirrored, like a mirror. The saved video isn't, like
-  a phone's selfie video, so text on your shirt reads the right way.
+- The saved video is mirrored, exactly like the preview. If you'd rather have it
+  the way the camera sees you (like a phone's selfie video, so text on your shirt
+  reads the right way), start with `.venv/bin/python main.py --record-true-orientation`.
 - Videos are landscape (16:9). For a vertical Reel or TikTok, crop it to 9:16
   in your editor; the action stays in the middle of the frame.
 

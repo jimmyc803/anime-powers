@@ -75,9 +75,9 @@ def main() -> None:
     ap.add_argument("--power", type=int, default=1, help="power to start with (menu number)")
     ap.add_argument("--clone-mode", choices=["mirror", "copy"], default="mirror",
                     help="Shadow Clone: mirror (faces you, reaches back) or copy (same orientation)")
-    ap.add_argument("--record-mirrored", action="store_true",
-                    help="save recordings mirrored like the preview (default: true orientation, "
-                         "so text on clothes reads correctly)")
+    ap.add_argument("--record-true-orientation", action="store_true",
+                    help="save recordings un-mirrored, like a phone's selfie video, so text on "
+                         "clothes reads correctly (default: mirrored, exactly like the preview)")
     ap.add_argument("--swap-handedness", action="store_true",
                     help="flip Left/Right if Rasengan triggers on the back of your hand instead of the palm")
     args = ap.parse_args()
@@ -125,10 +125,10 @@ def main() -> None:
             power.update(hands, frame, t)
             power.draw(frame)
 
-            # Record the clean frame: effect only, no menu or debug overlay. Flipped
-            # back to true orientation (like a phone's selfie video) unless asked not to.
+            # Record the clean frame: effect only, no menu or debug overlay. Mirrored,
+            # exactly like the preview, unless true orientation was asked for.
             if recorder.active:
-                recorder.write(frame if args.record_mirrored else cv2.flip(frame, 1), t)
+                recorder.write(cv2.flip(frame, 1) if args.record_true_orientation else frame, t)
 
             lines = power.debug_lines()
             lines.append(f"{fps.value or 0:5.1f} fps   hands: {len(hands)}")
